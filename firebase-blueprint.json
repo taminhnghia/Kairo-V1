@@ -1,0 +1,378 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Root user synchronization record for Veloce Browser.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "syncEnabled": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "displayName", "syncEnabled", "createdAt", "updatedAt"]
+    },
+    "UserPrivateProfile": {
+      "title": "UserPrivateProfile",
+      "description": "Isolated PII and client-side vault key verifier for the authenticated owner only.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "masterKeySalt": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "masterKeyVerifier": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "email", "createdAt", "updatedAt"]
+    },
+    "BrowserSettings": {
+      "title": "BrowserSettings",
+      "description": "Synced browser customization, privacy shield, and battery-saving configuration.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["light", "dark", "system"]
+        },
+        "accentColor": {
+          "type": "string",
+          "enum": ["blue", "emerald", "slate", "amber", "rose"]
+        },
+        "wallpaper": {
+          "type": "string",
+          "enum": ["minimal", "alpine", "zen", "nordic"]
+        },
+        "tabLayout": {
+          "type": "string",
+          "enum": ["horizontal", "vertical"]
+        },
+        "density": {
+          "type": "string",
+          "enum": ["comfortable", "compact"]
+        },
+        "adBlockLevel": {
+          "type": "string",
+          "enum": ["off", "standard", "strict"]
+        },
+        "httpsOnly": {
+          "type": "boolean"
+        },
+        "antiFingerprint": {
+          "type": "boolean"
+        },
+        "batterySaver": {
+          "type": "boolean"
+        },
+        "sleepAfterMinutes": {
+          "type": "number"
+        },
+        "showBookmarkBar": {
+          "type": "boolean"
+        },
+        "readerFontSize": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "theme",
+        "accentColor",
+        "wallpaper",
+        "tabLayout",
+        "density",
+        "adBlockLevel",
+        "httpsOnly",
+        "antiFingerprint",
+        "batterySaver",
+        "sleepAfterMinutes",
+        "showBookmarkBar",
+        "readerFontSize",
+        "updatedAt"
+      ]
+    },
+    "Bookmark": {
+      "title": "Bookmark",
+      "description": "Synced user bookmark or quick-dial shortcut.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "url": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 2048
+        },
+        "folder": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "isPinned": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "title", "url", "folder", "isPinned", "createdAt", "updatedAt"]
+    },
+    "HistoryEntry": {
+      "title": "HistoryEntry",
+      "description": "Synced standard browsing history record (never recorded from Incognito tabs).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "url": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 2048
+        },
+        "domain": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "adsBlockedCount": {
+          "type": "number"
+        },
+        "loadTimeMs": {
+          "type": "number"
+        },
+        "visitedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "title", "url", "domain", "adsBlockedCount", "loadTimeMs", "visitedAt"]
+    },
+    "PasswordVaultItem": {
+      "title": "PasswordVaultItem",
+      "description": "AES-256-GCM client-encrypted credential stored in user password vault.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "siteName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "domain": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "username": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "encryptedPassword": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "iv": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "category": {
+          "type": "string",
+          "enum": ["work", "social", "finance", "shopping", "other"]
+        },
+        "strengthScore": {
+          "type": "number"
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "siteName",
+        "domain",
+        "username",
+        "encryptedPassword",
+        "iv",
+        "category",
+        "strengthScore",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SyncedDevice": {
+      "title": "SyncedDevice",
+      "description": "Registered device session synced to the user's personal account.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deviceName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "platform": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "openTabCount": {
+          "type": "number"
+        },
+        "lastActiveTabTitle": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "lastActiveTabUrl": {
+          "type": "string",
+          "maxLength": 2048
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastSyncAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "deviceName",
+        "platform",
+        "openTabCount",
+        "lastActiveTabTitle",
+        "lastActiveTabUrl",
+        "createdAt",
+        "lastSyncAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Root synchronization profile owned exclusively by userId."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateProfile" },
+      "description": "PII and master vault verifier isolated strictly to the document owner."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/BrowserSettings" },
+      "description": "Browser theme, privacy shield, and battery-saving preferences."
+    },
+    "/users/{userId}/bookmarks/{bookmarkId}": {
+      "schema": { "$ref": "#/entities/Bookmark" },
+      "description": "Synced bookmarks and quick-dial shortcuts."
+    },
+    "/users/{userId}/history/{historyId}": {
+      "schema": { "$ref": "#/entities/HistoryEntry" },
+      "description": "Synced standard browsing history entries."
+    },
+    "/users/{userId}/passwords/{passwordId}": {
+      "schema": { "$ref": "#/entities/PasswordVaultItem" },
+      "description": "Client-encrypted password vault items."
+    },
+    "/users/{userId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/SyncedDevice" },
+      "description": "Active synced device sessions for cross-device tab handoff."
+    }
+  }
+}

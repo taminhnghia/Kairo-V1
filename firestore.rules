@@ -1,0 +1,310 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // Master Gate: Verify parent user root doc exists and belongs to caller
+    function hasParentUserAccount(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId)) &&
+        get(/databases/$(database)/documents/users/$(userId)).data.ownerId == request.auth.uid;
+    }
+
+    // Validation Blueprints
+    function isValidUserAccount(data, userId) {
+      return data.ownerId is string &&
+        data.ownerId == request.auth.uid &&
+        data.ownerId == userId &&
+        data.ownerId.size() <= 128 &&
+        data.displayName is string &&
+        data.displayName.size() >= 1 &&
+        data.displayName.size() <= 120 &&
+        (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 512)) &&
+        data.syncEnabled is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateProfile(data, userId) {
+      return data.ownerId is string &&
+        data.ownerId == request.auth.uid &&
+        data.ownerId == userId &&
+        data.ownerId.size() <= 128 &&
+        data.email is string &&
+        data.email.size() >= 3 &&
+        data.email.size() <= 254 &&
+        (!('masterKeySalt' in data) || (data.masterKeySalt is string && data.masterKeySalt.size() <= 128)) &&
+        (!('masterKeyVerifier' in data) || (data.masterKeyVerifier is string && data.masterKeyVerifier.size() <= 256)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBrowserSettings(data, userId) {
+      return data.ownerId is string &&
+        data.ownerId == request.auth.uid &&
+        data.ownerId == userId &&
+        data.ownerId.size() <= 128 &&
+        data.theme is string && data.theme.size() <= 16 && data.theme in ['light', 'dark', 'system'] &&
+        data.accentColor is string && data.accentColor.size() <= 16 && data.accentColor in ['blue', 'emerald', 'slate', 'amber', 'rose'] &&
+        data.wallpaper is string && data.wallpaper.size() <= 24 && data.wallpaper in ['minimal', 'alpine', 'zen', 'nordic'] &&
+        data.tabLayout is string && data.tabLayout.size() <= 16 && data.tabLayout in ['horizontal', 'vertical'] &&
+        data.density is string && data.density.size() <= 16 && data.density in ['comfortable', 'compact'] &&
+        data.adBlockLevel is string && data.adBlockLevel.size() <= 16 && data.adBlockLevel in ['off', 'standard', 'strict'] &&
+        data.httpsOnly is bool &&
+        data.antiFingerprint is bool &&
+        data.batterySaver is bool &&
+        data.sleepAfterMinutes is number && data.sleepAfterMinutes >= 1 && data.sleepAfterMinutes <= 120 &&
+        data.showBookmarkBar is bool &&
+        data.readerFontSize is number && data.readerFontSize >= 12 && data.readerFontSize <= 28 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBookmark(data, userId) {
+      return data.ownerId is string &&
+        data.ownerId == request.auth.uid &&
+        data.ownerId == userId &&
+        data.ownerId.size() <= 128 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        data.url is string && data.url.size() >= 4 && data.url.size() <= 2048 &&
+        data.folder is string && data.folder.size() >= 1 && data.folder.size() <= 60 &&
+        data.isPinned is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidHistoryEntry(data, userId) {
+      return data.ownerId is string &&
+        data.ownerId == request.auth.uid &&
+        data.ownerId == userId &&
+        data.ownerId.size() <= 128 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.url is string && data.url.size() >= 4 && data.url.size() <= 2048 &&
+        data.domain is string && data.domain.size() >= 1 && data.domain.size() <= 255 &&
+        data.adsBlockedCount is number && data.adsBlockedCount >= 0 && data.adsBlockedCount <= 10000 &&
+        data.loadTimeMs is number && data.loadTimeMs >= 0 && data.loadTimeMs <= 120000 &&
+        data.visitedAt is timestamp;
+    }
+
+    function isValidPasswordItem(data, userId) {
+      return data.ownerId is string &&
+        data.ownerId == request.auth.uid &&
+        data.ownerId == userId &&
+        data.ownerId.size() <= 128 &&
+        data.siteName is string && data.siteName.size() >= 1 && data.siteName.size() <= 120 &&
+        data.domain is string && data.domain.size() >= 1 && data.domain.size() <= 255 &&
+        data.username is string && data.username.size() >= 1 && data.username.size() <= 200 &&
+        data.encryptedPassword is string && data.encryptedPassword.size() >= 1 && data.encryptedPassword.size() <= 1024 &&
+        data.iv is string && data.iv.size() >= 1 && data.iv.size() <= 64 &&
+        data.category is string && data.category.size() <= 24 && data.category in ['work', 'social', 'finance', 'shopping', 'other'] &&
+        data.strengthScore is number && data.strengthScore >= 0 && data.strengthScore <= 100 &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSyncedDevice(data, userId) {
+      return data.ownerId is string &&
+        data.ownerId == request.auth.uid &&
+        data.ownerId == userId &&
+        data.ownerId.size() <= 128 &&
+        data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 100 &&
+        data.platform is string && data.platform.size() >= 1 && data.platform.size() <= 60 &&
+        data.openTabCount is number && data.openTabCount >= 0 && data.openTabCount <= 500 &&
+        data.lastActiveTabTitle is string && data.lastActiveTabTitle.size() <= 200 &&
+        data.lastActiveTabUrl is string && data.lastActiveTabUrl.size() <= 2048 &&
+        data.createdAt is timestamp &&
+        data.lastSyncAt is timestamp;
+    }
+
+    // 1. Root User Account Document
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isVerifiedOwner(userId) &&
+        isValidId(userId) &&
+        incoming().keys().hasAll(['ownerId', 'displayName', 'syncEnabled', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['ownerId', 'displayName', 'photoURL', 'syncEnabled', 'createdAt', 'updatedAt']) &&
+        isValidUserAccount(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserAccount(incoming(), userId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'syncEnabled', 'updatedAt']);
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId);
+
+      // 2. Private PII & Vault Verifier
+      match /private/{docId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(docId) && hasParentUserAccount(userId);
+        allow list: if false;
+        allow create: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          docId == 'profile' &&
+          incoming().keys().hasAll(['ownerId', 'email', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['ownerId', 'email', 'masterKeySalt', 'masterKeyVerifier', 'createdAt', 'updatedAt']) &&
+          isValidPrivateProfile(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasParentUserAccount(userId);
+        allow update: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          docId == 'profile' &&
+          isValidPrivateProfile(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'masterKeySalt', 'masterKeyVerifier', 'updatedAt']) &&
+          hasParentUserAccount(userId);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(docId) && hasParentUserAccount(userId);
+      }
+
+      // 3. Browser Settings & Preferences
+      match /settings/{settingId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(settingId) && hasParentUserAccount(userId);
+        allow list: if false;
+        allow create: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          settingId == 'preferences' &&
+          incoming().keys().hasAll(['ownerId', 'theme', 'accentColor', 'wallpaper', 'tabLayout', 'density', 'adBlockLevel', 'httpsOnly', 'antiFingerprint', 'batterySaver', 'sleepAfterMinutes', 'showBookmarkBar', 'readerFontSize', 'updatedAt']) &&
+          incoming().keys().hasOnly(['ownerId', 'theme', 'accentColor', 'wallpaper', 'tabLayout', 'density', 'adBlockLevel', 'httpsOnly', 'antiFingerprint', 'batterySaver', 'sleepAfterMinutes', 'showBookmarkBar', 'readerFontSize', 'updatedAt']) &&
+          isValidBrowserSettings(incoming(), userId) &&
+          incoming().updatedAt == request.time &&
+          hasParentUserAccount(userId);
+        allow update: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          settingId == 'preferences' &&
+          isValidBrowserSettings(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['theme', 'accentColor', 'wallpaper', 'tabLayout', 'density', 'adBlockLevel', 'httpsOnly', 'antiFingerprint', 'batterySaver', 'sleepAfterMinutes', 'showBookmarkBar', 'readerFontSize', 'updatedAt']) &&
+          hasParentUserAccount(userId);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(settingId) && hasParentUserAccount(userId);
+      }
+
+      // 4. Bookmarks Subcollection
+      match /bookmarks/{bookmarkId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(bookmarkId) && hasParentUserAccount(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid && hasParentUserAccount(userId);
+        allow create: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(bookmarkId) &&
+          incoming().keys().hasAll(['ownerId', 'title', 'url', 'folder', 'isPinned', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['ownerId', 'title', 'url', 'folder', 'isPinned', 'createdAt', 'updatedAt']) &&
+          isValidBookmark(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasParentUserAccount(userId);
+        allow update: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(bookmarkId) &&
+          isValidBookmark(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'url', 'folder', 'isPinned', 'updatedAt']) &&
+          hasParentUserAccount(userId);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(bookmarkId) && hasParentUserAccount(userId);
+      }
+
+      // 5. Browsing History Subcollection
+      match /history/{historyId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(historyId) && hasParentUserAccount(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid && hasParentUserAccount(userId);
+        allow create: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(historyId) &&
+          incoming().keys().hasAll(['ownerId', 'title', 'url', 'domain', 'adsBlockedCount', 'loadTimeMs', 'visitedAt']) &&
+          incoming().keys().hasOnly(['ownerId', 'title', 'url', 'domain', 'adsBlockedCount', 'loadTimeMs', 'visitedAt']) &&
+          isValidHistoryEntry(incoming(), userId) &&
+          incoming().visitedAt == request.time &&
+          hasParentUserAccount(userId);
+        allow update: if false;
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(historyId) && hasParentUserAccount(userId);
+      }
+
+      // 6. Encrypted Password Vault Subcollection
+      match /passwords/{passwordId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(passwordId) && hasParentUserAccount(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid && hasParentUserAccount(userId);
+        allow create: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(passwordId) &&
+          incoming().keys().hasAll(['ownerId', 'siteName', 'domain', 'username', 'encryptedPassword', 'iv', 'category', 'strengthScore', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['ownerId', 'siteName', 'domain', 'username', 'encryptedPassword', 'iv', 'category', 'strengthScore', 'notes', 'createdAt', 'updatedAt']) &&
+          isValidPasswordItem(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasParentUserAccount(userId);
+        allow update: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(passwordId) &&
+          isValidPasswordItem(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['siteName', 'domain', 'username', 'encryptedPassword', 'iv', 'category', 'strengthScore', 'notes', 'updatedAt']) &&
+          hasParentUserAccount(userId);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(passwordId) && hasParentUserAccount(userId);
+      }
+
+      // 7. Synced Devices Subcollection
+      match /devices/{deviceId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(deviceId) && hasParentUserAccount(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid && hasParentUserAccount(userId);
+        allow create: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(deviceId) &&
+          incoming().keys().hasAll(['ownerId', 'deviceName', 'platform', 'openTabCount', 'lastActiveTabTitle', 'lastActiveTabUrl', 'createdAt', 'lastSyncAt']) &&
+          incoming().keys().hasOnly(['ownerId', 'deviceName', 'platform', 'openTabCount', 'lastActiveTabTitle', 'lastActiveTabUrl', 'createdAt', 'lastSyncAt']) &&
+          isValidSyncedDevice(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().lastSyncAt == request.time &&
+          hasParentUserAccount(userId);
+        allow update: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(deviceId) &&
+          isValidSyncedDevice(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().lastSyncAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['deviceName', 'platform', 'openTabCount', 'lastActiveTabTitle', 'lastActiveTabUrl', 'lastSyncAt']) &&
+          hasParentUserAccount(userId);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(deviceId) && hasParentUserAccount(userId);
+      }
+    }
+  }
+}

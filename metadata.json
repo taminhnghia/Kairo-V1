@@ -1,0 +1,6 @@
+{
+  "name": "Veloce Browser",
+  "description": "Trình duyệt web tối giản siêu tốc với chế độ ẩn danh, trình quản lý mật khẩu mã hóa, chặn quảng cáo thông minh, chia đôi màn hình và đồng bộ hóa đa thiết bị.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
