@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronUp, Search, X } from 'lucide-react';
+import { AlertTriangle, ChevronDown, ChevronUp, RefreshCw, Search, X } from 'lucide-react';
 import type { ElectronWebViewElement, WebViewCommand } from '../lib/desktopBridge';
 
 interface ElectronWebViewProps {
@@ -11,7 +11,7 @@ interface ElectronWebViewProps {
   darkWeb: boolean;
   findOpen: boolean;
   onCloseFind: () => void;
-  onSyncMeta: (
+  onSyncMeta?: (
     tabId: string,
     patch: {
       url?: string;
@@ -42,11 +42,20 @@ export const ElectronWebView: React.FC<ElectronWebViewProps> = ({
 }) => {
   const webviewRef = useRef<ElectronWebViewElement | null>(null);
   const darkCssKeyRef = useRef<string | null>(null);
+  const initialUrlRef = useRef<string>(url);
   const lastLoadedUrlRef = useRef<string>(url);
+  const onSyncMetaRef = useRef(onSyncMeta);
+  const zoomPercentRef = useRef(zoomPercent);
   const findInputRef = useRef<HTMLInputElement | null>(null);
+
   const [isReady, setIsReady] = useState(false);
+  const [isWebLoading, setIsWebLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [findQuery, setFindQuery] = useState('');
   const [findMatches, setFindMatches] = useState({ active: 0, total: 0 });
+
+  onSyncMetaRef.current = onSyncMeta;
+  zoomPercentRef.current = zoomPercent;
 
   // Sync programmatic navigation from Kairo's omnibox into the mounted <webview>
   useEffect(() => {
@@ -54,11 +63,13 @@ export const ElectronWebView: React.FC<ElectronWebViewProps> = ({
     if (!wv || !isReady) return;
     if (url && url !== lastLoadedUrlRef.current && /^https?:\/\//i.test(url)) {
       lastLoadedUrlRef.current = url;
+      setLoadError(null);
+      setIsWebLoading(true);
       wv.loadURL(url).catch(() => {});
     }
   }, [url, isReady]);
 
-  // Attach native Chromium <webview> lifecycle events
+  // Attach native Chromium <webview> lifecycle events ONCE per tabId (zero re-bind churn!)
   useEffect(() => {
     const wv = webviewRef.current;
     if (!wv) return;
@@ -66,21 +77,24 @@ export const ElectronWebView: React.FC<ElectronWebViewProps> = ({
     const handleDomReady = () => {
       setIsReady(true);
       try {
-        wv.setZoomFactor(zoomPercent / 100);
+        wv.setZoomFactor(zoomPercentRef.current / 100);
       } catch {
         // ignore
       }
     };
 
     const handleStartLoading = () => {
-      onSyncMeta(tabId, { isLoading: true });
+      setIsWebLoading(true);
+      setLoadError(null);
+      onSyncMetaRef.current?.(tabId, { isLoading: true });
     };
 
     const handleStopLoading = () => {
+      setIsWebLoading(false);
       try {
         const current = wv.getURL();
         if (current) lastLoadedUrlRef.current = current;
-        onSyncMeta(tabId, {
+        onSyncMetaRef.current?.(tabId, {
           isLoading: false,
           url: current || undefined,
           title: wv.getTitle() || undefined,
@@ -88,29 +102,43 @@ export const ElectronWebView: React.FC<ElectronWebViewProps> = ({
           canGoForward: wv.canGoForward(),
         });
       } catch {
-        onSyncMeta(tabId, { isLoading: false });
+        onSyncMetaRef.current?.(tabId, { isLoading: false });
       }
+    };
+
+    const handleFailLoad = (event: Event) => {
+      const e = event as Event & {
+        errorCode?: number;
+        errorDescription?: string;
+        isMainFrame?: boolean;
+      };
+      // Ignore benign aborted loads (redirects, rapid link clicks) and sub-frame errors
+      if (e.errorCode === -3 || e.isMainFrame === false) return;
+      setIsWebLoading(false);
+      setLoadError(e.errorDescription || 'Không thể kết nối đến trang web này');
+      onSyncMetaRef.current?.(tabId, { isLoading: false });
     };
 
     const handleNavigate = (event: Event) => {
       const navUrl = (event as Event & { url?: string }).url;
-      if (navUrl) {
+      if (navUrl && /^https?:\/\//i.test(navUrl)) {
         lastLoadedUrlRef.current = navUrl;
-        onSyncMeta(tabId, { url: navUrl });
+        setLoadError(null);
+        onSyncMetaRef.current?.(tabId, { url: navUrl });
       }
     };
 
     const handleTitle = (event: Event) => {
       const nextTitle = (event as Event & { title?: string }).title;
       if (nextTitle) {
-        onSyncMeta(tabId, { title: nextTitle });
+        onSyncMetaRef.current?.(tabId, { title: nextTitle });
       }
     };
 
     const handleFavicon = (event: Event) => {
       const favicons = (event as Event & { favicons?: string[] }).favicons;
       if (Array.isArray(favicons) && favicons[0]) {
-        onSyncMeta(tabId, { faviconUrl: favicons[0] });
+        onSyncMetaRef.current?.(tabId, { faviconUrl: favicons[0] });
       }
     };
 
@@ -129,6 +157,7 @@ export const ElectronWebView: React.FC<ElectronWebViewProps> = ({
     wv.addEventListener('dom-ready', handleDomReady);
     wv.addEventListener('did-start-loading', handleStartLoading);
     wv.addEventListener('did-stop-loading', handleStopLoading);
+    wv.addEventListener('did-fail-load', handleFailLoad);
     wv.addEventListener('did-navigate', handleNavigate);
     wv.addEventListener('did-navigate-in-page', handleNavigate);
     wv.addEventListener('page-title-updated', handleTitle);
@@ -139,13 +168,14 @@ export const ElectronWebView: React.FC<ElectronWebViewProps> = ({
       wv.removeEventListener('dom-ready', handleDomReady);
       wv.removeEventListener('did-start-loading', handleStartLoading);
       wv.removeEventListener('did-stop-loading', handleStopLoading);
+      wv.removeEventListener('did-fail-load', handleFailLoad);
       wv.removeEventListener('did-navigate', handleNavigate);
       wv.removeEventListener('did-navigate-in-page', handleNavigate);
       wv.removeEventListener('page-title-updated', handleTitle);
       wv.removeEventListener('page-favicon-updated', handleFavicon);
       wv.removeEventListener('found-in-page', handleFoundInPage);
     };
-  }, [tabId, onSyncMeta, zoomPercent]);
+  }, [tabId]);
 
   // Listen to Back / Forward / Reload commands from Kairo's top toolbar
   useEffect(() => {
@@ -156,7 +186,10 @@ export const ElectronWebView: React.FC<ElectronWebViewProps> = ({
       try {
         if (detail.command === 'back' && wv.canGoBack()) wv.goBack();
         else if (detail.command === 'forward' && wv.canGoForward()) wv.goForward();
-        else if (detail.command === 'reload') wv.reload();
+        else if (detail.command === 'reload') {
+          setLoadError(null);
+          wv.reload();
+        }
       } catch {
         // ignore if webview not yet attached
       }
@@ -236,7 +269,13 @@ export const ElectronWebView: React.FC<ElectronWebViewProps> = ({
   };
 
   return (
-    <div className="relative h-full w-full overflow-hidden bg-white">
+    <div className="relative h-full w-full overflow-hidden bg-white dark:bg-[#0B1120]">
+      {isWebLoading && (
+        <div className="absolute top-0 left-0 right-0 z-20 h-0.5 bg-sky-500/20 overflow-hidden pointer-events-none">
+          <div className="h-full w-1/2 bg-sky-500 animate-pulse" />
+        </div>
+      )}
+
       {isPrimary && findOpen && (
         <div className="absolute top-3 right-4 z-30 flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-700 shadow-xl text-xs">
           <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
@@ -290,12 +329,39 @@ export const ElectronWebView: React.FC<ElectronWebViewProps> = ({
         </div>
       )}
 
+      {loadError && (
+        <div className="absolute inset-0 z-20 flex items-center justify-center bg-slate-50 dark:bg-[#0B1120] p-6">
+          <div className="max-w-md w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4">
+            <div className="flex items-center gap-3 text-amber-600 dark:text-amber-400">
+              <AlertTriangle className="w-5 h-5 shrink-0" />
+              <h2 className="font-display font-semibold text-base text-slate-900 dark:text-white">
+                Không thể tải trang web này
+              </h2>
+            </div>
+            <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">{loadError}</p>
+            <p className="text-xs font-mono text-slate-500 break-all">{url}</p>
+            <button
+              type="button"
+              onClick={() => {
+                setLoadError(null);
+                setIsWebLoading(true);
+                webviewRef.current?.reload();
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-medium text-white bg-sky-600 hover:bg-sky-700"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Thử lại
+            </button>
+          </div>
+        </div>
+      )}
+
       {React.createElement('webview', {
         ref: webviewRef,
-        src: lastLoadedUrlRef.current,
+        src: initialUrlRef.current,
         partition: isIncognito ? 'kairo-incognito' : 'persist:kairo',
         allowpopups: 'true',
-        className: 'w-full h-full border-0 block',
+        style: { display: 'flex', width: '100%', height: '100%', border: 'none' },
       })}
     </div>
   );

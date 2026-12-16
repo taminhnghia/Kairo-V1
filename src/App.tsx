@@ -365,6 +365,7 @@ export default function App() {
   // Silent background prefetch on hover (120ms debounce + deduplication)
   const prefetchUrl = useCallback(
     (rawUrl: string) => {
+      if (isElectronDesktop()) return;
       if (!rawUrl.startsWith('http://') && !rawUrl.startsWith('https://')) return;
       const targetDomain = extractDomain(rawUrl);
       const effectiveAdBlock =
@@ -391,28 +392,37 @@ export default function App() {
 
       const targetDomain = normalized.type === 'url' ? extractDomain(normalized.target) : '';
 
-      // Native Electron Desktop Fast-Path: open 100% of websites directly in real Chromium <webview>!
+      // Native Electron Desktop Fast-Path: open 100% of websites & Google Search directly in real Chromium <webview>!
       if (
         isElectronDesktop() &&
-        normalized.type === 'url' &&
+        (normalized.type === 'url' || normalized.type === 'search') &&
         options?.preferredRenderMode !== 'reader' &&
         options?.preferredRenderMode !== 'clean'
       ) {
+        const desktopUrl =
+          normalized.type === 'search'
+            ? `https://www.google.com/search?q=${encodeURIComponent(normalized.target)}`
+            : normalized.target;
+        const desktopDomain = extractDomain(desktopUrl);
+        const desktopTitle =
+          normalized.type === 'search'
+            ? `${normalized.target} - Google`
+            : desktopDomain || desktopUrl;
         let isTabIncognito = false;
         setTabs((prev) =>
           prev.map((tab) => {
             if (tab.id !== tabId) return tab;
             isTabIncognito = tab.isIncognito;
             const nextStack = pushHistory
-              ? [...tab.historyStack.slice(0, tab.historyIndex + 1), normalized.target]
+              ? [...tab.historyStack.slice(0, tab.historyIndex + 1), desktopUrl]
               : tab.historyStack;
             const nextIndex = pushHistory ? nextStack.length - 1 : tab.historyIndex;
             return {
               ...tab,
-              title: targetDomain || normalized.target,
-              url: normalized.target,
-              faviconUrl: targetDomain
-                ? `https://www.google.com/s2/favicons?sz=64&domain=${encodeURIComponent(targetDomain)}`
+              title: desktopTitle,
+              url: desktopUrl,
+              faviconUrl: desktopDomain
+                ? `https://www.google.com/s2/favicons?sz=64&domain=${encodeURIComponent(desktopDomain)}`
                 : null,
               renderMode: 'live',
               isSleeping: false,
@@ -427,11 +437,11 @@ export default function App() {
             };
           })
         );
-        if (!isTabIncognito && targetDomain) {
+        if (!isTabIncognito && desktopDomain) {
           void cloud.recordHistory({
-            title: targetDomain,
-            url: normalized.target,
-            domain: targetDomain,
+            title: desktopTitle,
+            url: desktopUrl,
+            domain: desktopDomain,
             adsBlockedCount: 0,
             loadTimeMs: 1,
           });
@@ -865,29 +875,40 @@ export default function App() {
       tabId: string,
       patch: { url?: string; title?: string; faviconUrl?: string; isLoading?: boolean }
     ) => {
-      setTabs((prev) =>
-        prev.map((t) => {
+      setTabs((prev) => {
+        const target = prev.find((t) => t.id === tabId);
+        if (!target) return prev;
+        const nextUrl = patch.url || target.url;
+        const nextTitle = patch.title || target.title;
+        const nextFavicon = patch.faviconUrl || target.faviconUrl;
+        const nextLoading = patch.isLoading ?? target.isLoading;
+        const historyChanged = Boolean(patch.url && patch.url !== target.historyStack[target.historyIndex]);
+        if (
+          nextUrl === target.url &&
+          nextTitle === target.title &&
+          nextFavicon === target.faviconUrl &&
+          nextLoading === target.isLoading &&
+          !historyChanged
+        ) {
+          return prev;
+        }
+        return prev.map((t) => {
           if (t.id !== tabId) return t;
-          const nextUrl = patch.url || t.url;
-          const nextStack =
-            patch.url && patch.url !== t.historyStack[t.historyIndex]
-              ? [...t.historyStack.slice(0, t.historyIndex + 1), patch.url]
-              : t.historyStack;
-          const nextIndex =
-            patch.url && patch.url !== t.historyStack[t.historyIndex]
-              ? nextStack.length - 1
-              : t.historyIndex;
+          const nextStack = historyChanged
+            ? [...t.historyStack.slice(0, t.historyIndex + 1), patch.url!]
+            : t.historyStack;
+          const nextIndex = historyChanged ? nextStack.length - 1 : t.historyIndex;
           return {
             ...t,
             url: nextUrl,
-            title: patch.title || t.title,
-            faviconUrl: patch.faviconUrl || t.faviconUrl,
-            isLoading: patch.isLoading ?? t.isLoading,
+            title: nextTitle,
+            faviconUrl: nextFavicon,
+            isLoading: nextLoading,
             historyStack: nextStack,
             historyIndex: nextIndex,
           };
-        })
-      );
+        });
+      });
     },
     []
   );
@@ -908,10 +929,11 @@ export default function App() {
       setActiveTabId(nextTab.id);
       void navigateTab(nextTab.id, url);
     });
-    const unsubAd = desktop.onAdBlocked(() => {
+    const unsubAd = desktop.onAdBlocked((payload) => {
+      const delta = typeof (payload as { delta?: number })?.delta === 'number' ? (payload as { delta?: number }).delta! : 1;
       setTabs((prev) =>
         prev.map((t) =>
-          t.id === activeTabId ? { ...t, adsBlockedCount: (t.adsBlockedCount || 0) + 1 } : t
+          t.id === activeTabId ? { ...t, adsBlockedCount: (t.adsBlockedCount || 0) + delta } : t
         )
       );
     });

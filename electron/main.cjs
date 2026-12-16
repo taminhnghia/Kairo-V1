@@ -14,8 +14,8 @@ const CHROME_UA =
     ? 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
     : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
-// Real Chromium network-level Ad & Tracker blocklist
-const AD_TRACKER_PATTERNS = [
+// O(1) Set-based Chromium network-level Ad & Tracker blocklist
+const AD_TRACKER_SET = new Set([
   'doubleclick.net',
   'googlesyndication.com',
   'googleadservices.com',
@@ -53,9 +53,9 @@ const AD_TRACKER_PATTERNS = [
   'segment.io',
   'branch.io',
   'appsflyer.com',
-];
+]);
 
-const STRICT_EXTRA_PATTERNS = [
+const STRICT_EXTRA_SET = new Set([
   'sentry.io',
   'fullstory.com',
   'logrocket.com',
@@ -64,7 +64,7 @@ const STRICT_EXTRA_PATTERNS = [
   'bugsnag.com',
   'intercom.io',
   'onesignal.com',
-];
+]);
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -82,23 +82,58 @@ const MIME_TYPES = {
   '.webmanifest': 'application/manifest+json; charset=utf-8',
 };
 
+// Unregister any PWA Service Worker inside local packaged Electron app to avoid redundant cache I/O on startup
+const NOOP_SW_JS = `
+self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (e) => e.waitUntil(self.registration.unregister()));
+`;
+
 let mainWindow = null;
 let serverProcess = null;
 let embeddedServer = null;
 let currentAdBlockLevel = 'standard';
 let sessionBlockedCount = 0;
+let pendingBlockedDelta = 0;
+let adFlushTimer = null;
+
+function flushBlockedCounter() {
+  adFlushTimer = null;
+  if (pendingBlockedDelta <= 0) return;
+  const delta = pendingBlockedDelta;
+  pendingBlockedDelta = 0;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('kairo:ad-blocked', {
+      count: sessionBlockedCount,
+      delta,
+    });
+  }
+}
+
+function hostMatchesSet(host, set) {
+  if (set.has(host)) return true;
+  let dot = host.indexOf('.');
+  while (dot !== -1) {
+    const parent = host.slice(dot + 1);
+    if (set.has(parent)) return true;
+    dot = host.indexOf('.', dot + 1);
+  }
+  return false;
+}
 
 function isUrlBlockedByAdShield(urlString) {
   if (currentAdBlockLevel === 'off') return false;
   try {
-    const parsed = new URL(urlString);
-    const host = parsed.hostname.toLowerCase();
-    if (host === '127.0.0.1' || host === 'localhost') return false;
-    const hitStandard = AD_TRACKER_PATTERNS.some((d) => host === d || host.endsWith(`.${d}`));
-    if (hitStandard) return true;
-    if (currentAdBlockLevel === 'strict') {
-      return STRICT_EXTRA_PATTERNS.some((d) => host === d || host.endsWith(`.${d}`));
-    }
+    const start = urlString.indexOf('://');
+    if (start === -1) return false;
+    const hostStart = start + 3;
+    let hostEnd = urlString.indexOf('/', hostStart);
+    if (hostEnd === -1) hostEnd = urlString.length;
+    const colonIdx = urlString.indexOf(':', hostStart);
+    if (colonIdx !== -1 && colonIdx < hostEnd) hostEnd = colonIdx;
+    const host = urlString.slice(hostStart, hostEnd).toLowerCase();
+    if (!host || host === '127.0.0.1' || host === 'localhost') return false;
+    if (hostMatchesSet(host, AD_TRACKER_SET)) return true;
+    if (currentAdBlockLevel === 'strict' && hostMatchesSet(host, STRICT_EXTRA_SET)) return true;
     return false;
   } catch {
     return false;
@@ -115,11 +150,9 @@ function configureSession(ses) {
     }
     if (isUrlBlockedByAdShield(details.url)) {
       sessionBlockedCount += 1;
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('kairo:ad-blocked', {
-          count: sessionBlockedCount,
-          url: details.url,
-        });
+      pendingBlockedDelta += 1;
+      if (!adFlushTimer) {
+        adFlushTimer = setTimeout(flushBlockedCounter, 750);
       }
       callback({ cancel: true });
       return;
@@ -135,27 +168,66 @@ function checkServerReady(url) {
       resolve(res.statusCode >= 200 && res.statusCode < 500);
     });
     req.on('error', () => resolve(false));
-    req.setTimeout(900, () => {
+    req.setTimeout(700, () => {
       req.destroy();
       resolve(false);
     });
   });
 }
 
-// Standalone embedded static server for packaged .exe / .dmg installers (zero Node/npm required on user PC!)
+// Fast in-memory cached static server for packaged .exe / .dmg installers (zero Node/npm required on user PC!)
 function startEmbeddedDistServer(distDir) {
+  const fileCache = new Map();
+
+  function readCachedFile(filePath) {
+    let entry = fileCache.get(filePath);
+    if (!entry) {
+      const buf = fs.readFileSync(filePath);
+      const ext = path.extname(filePath).toLowerCase();
+      entry = {
+        buf,
+        mime: MIME_TYPES[ext] || 'application/octet-stream',
+        immutable: filePath.includes(`${path.sep}assets${path.sep}`),
+      };
+      fileCache.set(filePath, entry);
+    }
+    return entry;
+  }
+
   return new Promise((resolve, reject) => {
     const srv = http.createServer((req, res) => {
       const urlPath = decodeURIComponent((req.url || '/').split('?')[0]);
+
+      // Disable PWA Service Worker caching inside local desktop app for instant startup
+      if (urlPath === '/sw.js' || urlPath === '/registerSW.js') {
+        res.writeHead(200, {
+          'Content-Type': 'application/javascript; charset=utf-8',
+          'Cache-Control': 'no-store',
+        });
+        res.end(urlPath === '/sw.js' ? NOOP_SW_JS : '');
+        return;
+      }
+
       const safeRel = path.normalize(urlPath).replace(/^(\.\.[/\\])+/, '');
       let target = path.join(distDir, safeRel === '/' ? 'index.html' : safeRel);
       if (!fs.existsSync(target) || fs.statSync(target).isDirectory()) {
         target = path.join(distDir, 'index.html');
       }
-      const ext = path.extname(target).toLowerCase();
-      res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
-      fs.createReadStream(target).pipe(res);
+
+      try {
+        const file = readCachedFile(target);
+        res.writeHead(200, {
+          'Content-Type': file.mime,
+          'Content-Length': file.buf.length,
+          'Cache-Control': file.immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
+        });
+        res.end(file.buf);
+      } catch {
+        res.writeHead(404);
+        res.end('Not found');
+      }
     });
+
     srv.on('error', reject);
     srv.listen(0, '127.0.0.1', () => {
       const addr = srv.address();
@@ -216,6 +288,7 @@ function createMainWindow(startUrl) {
     height: 900,
     minWidth: 960,
     minHeight: 620,
+    show: false,
     title: 'Kairo Browser',
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
     backgroundColor: '#0B1120',
@@ -227,6 +300,12 @@ function createMainWindow(startUrl) {
       webviewTag: true,
       spellcheck: true,
     },
+  });
+
+  mainWindow.once('ready-to-show', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.show();
+    }
   });
 
   mainWindow.webContents.setUserAgent(CHROME_UA);
@@ -321,6 +400,10 @@ app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', () => {
+  if (adFlushTimer) {
+    clearTimeout(adFlushTimer);
+    adFlushTimer = null;
+  }
   if (serverProcess) {
     serverProcess.kill();
     serverProcess = null;

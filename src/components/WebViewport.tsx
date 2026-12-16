@@ -388,6 +388,30 @@ export const WebViewport: React.FC<WebViewportProps> = ({
     );
   }
 
+  // 2b. Native Electron Desktop Chromium <webview> (MUST mount BEFORE loading skeleton so <webview> actually loads!)
+  if (
+    isElectronDesktop() &&
+    tab.renderMode === 'live' &&
+    /^https?:\/\//i.test(tab.url) &&
+    !tab.pageContent?.music &&
+    !tab.pageContent?.youtube
+  ) {
+    return (
+      <ElectronWebView
+        key={`desktop-wv-${tab.id}`}
+        tabId={tab.id}
+        url={tab.url}
+        isIncognito={tab.isIncognito}
+        isPrimary={isPrimary}
+        zoomPercent={zoomPercent}
+        darkWeb={darkWeb}
+        findOpen={findOpen}
+        onCloseFind={onCloseFind}
+        onSyncMeta={onSyncDesktopTab}
+      />
+    );
+  }
+
   // 3. Loading Skeleton State
   if (tab.isLoading && !tab.pageContent) {
     return (
@@ -534,30 +558,6 @@ export const WebViewport: React.FC<WebViewportProps> = ({
         siteName={tab.pageContent.siteName}
         onNavigateUrl={(url) => onNavigate(tab.id, url)}
         onOpenPip={onOpenPip}
-      />
-    );
-  }
-
-  // 6c. Native Electron Desktop Chromium <webview> (100% real browser rendering for Facebook, Shopee, Gmail, etc.)
-  if (
-    isElectronDesktop() &&
-    tab.renderMode === 'live' &&
-    /^https?:\/\//i.test(tab.url) &&
-    !tab.pageContent?.music &&
-    !tab.pageContent?.youtube
-  ) {
-    return (
-      <ElectronWebView
-        key={`desktop-wv-${tab.id}`}
-        tabId={tab.id}
-        url={tab.url}
-        isIncognito={tab.isIncognito}
-        isPrimary={isPrimary}
-        zoomPercent={zoomPercent}
-        darkWeb={darkWeb}
-        findOpen={findOpen}
-        onCloseFind={onCloseFind}
-        onSyncMeta={(id, patch) => onSyncDesktopTab?.(id, patch)}
       />
     );
   }
