@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('kairoDesktop', {
   clearBrowsingData: () => ipcRenderer.invoke('kairo:clear-browsing-data'),
   openExternal: (url) => ipcRenderer.invoke('kairo:open-external', url),
   preconnect: (url) => ipcRenderer.invoke('kairo:preconnect', url),
+  reloadLiveUI: () => ipcRenderer.invoke('kairo:reload-live-ui'),
   openGoogleSignIn: (url, isIncognito) =>
     ipcRenderer.invoke('kairo:google-signin', { url, isIncognito: Boolean(isIncognito) }),
 

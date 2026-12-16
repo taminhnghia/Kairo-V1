@@ -621,13 +621,15 @@ export const ElectronWebView: React.FC<ElectronWebViewProps> = ({
             onClick={async () => {
               const bridge = getDesktopBridge();
               if (!bridge?.openGoogleSignIn) return;
-              const result = await bridge.openGoogleSignIn(
-                'https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fwww.youtube.com%2F',
-                isIncognito
-              );
+              const currentBlockedUrl = lastLoadedUrlRef.current;
+              const targetAuthUrl =
+                currentBlockedUrl && /accounts\.google\.com/i.test(currentBlockedUrl)
+                  ? currentBlockedUrl
+                  : 'https://accounts.google.com/ServiceLogin';
+              const result = await bridge.openGoogleSignIn(targetAuthUrl, isIncognito);
               setGoogleSignInBlocked(false);
               if (result?.signedIn) {
-                webviewRef.current?.loadURL('https://www.youtube.com/').catch(() => {});
+                webviewRef.current?.reload();
               } else {
                 webviewRef.current?.reload();
               }
@@ -645,6 +647,7 @@ export const ElectronWebView: React.FC<ElectronWebViewProps> = ({
         src: initialUrlRef.current,
         partition: isIncognito ? 'kairo-incognito' : 'persist:kairo',
         allowpopups: 'true',
+        webpreferences: 'nativeWindowOpen=yes',
         style: { display: 'flex', width: '100%', height: '100%', border: 'none' },
       })}
     </div>

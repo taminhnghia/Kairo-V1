@@ -12,11 +12,14 @@ export interface KairoDesktopBridge {
     chromeVersion: string;
     adBlockLevel: AdBlockLevel;
     blockedCount: number;
+    updateMode?: string;
+    liveUiUrl?: string;
   }>;
   setAdBlockLevel: (level: AdBlockLevel) => Promise<{ adBlockLevel: AdBlockLevel }>;
   clearBrowsingData: () => Promise<{ ok: boolean }>;
   openExternal: (url: string) => Promise<{ ok: boolean }>;
   preconnect?: (url: string) => Promise<{ ok: boolean }>;
+  reloadLiveUI?: () => Promise<{ ok: boolean; mode?: string }>;
   openGoogleSignIn?: (url: string, isIncognito?: boolean) => Promise<{ signedIn: boolean }>;
   onOpenTab: (callback: (url: string) => void) => () => void;
   onAdBlocked: (callback: (payload: { count: number; url: string }) => void) => () => void;

@@ -2,10 +2,14 @@ const { app, BrowserWindow, ipcMain, session, shell } = require('electron');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
+const https = require('node:https');
 const path = require('node:path');
 
 const KAIRO_PORT = Number(process.env.KAIRO_PORT || 3000);
 const KAIRO_DEV_URL = process.env.KAIRO_URL || `http://127.0.0.1:${KAIRO_PORT}`;
+// Live OTA UI hosted on Vercel (auto-deploys on every GitHub push -> zero reinstall needed!)
+const KAIRO_LIVE_URL = (process.env.KAIRO_LIVE_URL || 'https://kairo-v1.vercel.app').replace(/\/+$/, '');
+const KAIRO_OFFLINE_PORT = 45921;
 const ROOT_DIR = path.resolve(__dirname, '..');
 
 if (process.platform === 'win32') {
@@ -46,6 +50,19 @@ const AUTH_BYPASS_HOSTS = new Set([
   'www.gstatic.com',
   'recaptcha.net',
   'google.com',
+  'auth.openai.com',
+  'auth0.openai.com',
+  'chatgpt.com',
+  'openai.com',
+  'oaiusercontent.com',
+  'challenges.cloudflare.com',
+  'facebook.com',
+  'fbcdn.net',
+  'fbsbx.com',
+  'appleid.apple.com',
+  'login.microsoftonline.com',
+  'login.live.com',
+  'kairo-v1.vercel.app',
 ]);
 
 // O(1) Set-based Chromium network-level Ad & Tracker blocklist
@@ -153,6 +170,8 @@ self.addEventListener('activate', (e) => e.waitUntil(self.registration.unregiste
 let mainWindow = null;
 let serverProcess = null;
 let embeddedServer = null;
+let embeddedFallbackUrl = null;
+let activeUiMode = 'local-dev';
 let currentAdBlockLevel = 'standard';
 let sessionBlockedCount = 0;
 let pendingBlockedDelta = 0;
@@ -307,8 +326,37 @@ function checkServerReady(url) {
   });
 }
 
-// Fast in-memory cached static server for packaged .exe / .dmg installers (zero Node/npm required on user PC!)
+function checkRemoteLiveReady(url, timeoutMs = 2400) {
+  return new Promise((resolve) => {
+    try {
+      const client = url.startsWith('https://') ? https : http;
+      const req = client.get(
+        url,
+        {
+          headers: {
+            'User-Agent': CHROME_UA,
+            'Cache-Control': 'no-cache',
+          },
+        },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode >= 200 && res.statusCode < 400);
+        }
+      );
+      req.on('error', () => resolve(false));
+      req.setTimeout(timeoutMs, () => {
+        req.destroy();
+        resolve(false);
+      });
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+// Fast in-memory cached static server for offline packaged fallback (fixed port keeps localStorage persistent!)
 function startEmbeddedDistServer(distDir) {
+  if (embeddedFallbackUrl) return Promise.resolve(embeddedFallbackUrl);
   const fileCache = new Map();
 
   function readCachedFile(filePath) {
@@ -330,7 +378,6 @@ function startEmbeddedDistServer(distDir) {
     const srv = http.createServer((req, res) => {
       const urlPath = decodeURIComponent((req.url || '/').split('?')[0]);
 
-      // Disable PWA Service Worker caching inside local desktop app for instant startup
       if (urlPath === '/sw.js' || urlPath === '/registerSW.js') {
         res.writeHead(200, {
           'Content-Type': 'application/javascript; charset=utf-8',
@@ -360,24 +407,43 @@ function startEmbeddedDistServer(distDir) {
       }
     });
 
-    srv.on('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
+    const onListen = () => {
       const addr = srv.address();
       embeddedServer = srv;
-      resolve(`http://127.0.0.1:${addr.port}`);
+      embeddedFallbackUrl = `http://127.0.0.1:${addr.port}`;
+      resolve(embeddedFallbackUrl);
+    };
+
+    srv.once('error', (err) => {
+      if (err && err.code === 'EADDRINUSE') {
+        srv.listen(0, '127.0.0.1', onListen);
+      } else {
+        reject(err);
+      }
     });
+    srv.listen(KAIRO_OFFLINE_PORT, '127.0.0.1', onListen);
   });
 }
 
 async function resolveStartUrl() {
-  // 1. Packaged .exe / .dmg standalone mode
+  // 1. Packaged .exe / .dmg mode: prefer Live GitHub/Vercel OTA UI so every GitHub push updates automatically!
   const bundledDist = path.join(__dirname, 'dist');
-  if (app.isPackaged && fs.existsSync(path.join(bundledDist, 'index.html'))) {
-    return startEmbeddedDistServer(bundledDist);
+  if (app.isPackaged) {
+    if (process.env.KAIRO_OFFLINE_ONLY !== '1' && (await checkRemoteLiveReady(KAIRO_LIVE_URL))) {
+      activeUiMode = 'live-ota';
+      return KAIRO_LIVE_URL;
+    }
+    if (fs.existsSync(path.join(bundledDist, 'index.html'))) {
+      activeUiMode = 'local-offline';
+      return startEmbeddedDistServer(bundledDist);
+    }
+    activeUiMode = 'live-ota';
+    return KAIRO_LIVE_URL;
   }
 
   // 2. Development mode: connect to running local Kairo server or spawn it
   if (await checkServerReady(KAIRO_DEV_URL)) {
+    activeUiMode = 'local-dev';
     return KAIRO_DEV_URL;
   }
 
@@ -400,17 +466,32 @@ async function resolveStartUrl() {
 
   for (let i = 0; i < 40; i += 1) {
     if (await checkServerReady(KAIRO_DEV_URL)) {
+      activeUiMode = 'local-dev';
       return KAIRO_DEV_URL;
     }
     await new Promise((r) => setTimeout(r, 350));
   }
 
-  // Fallback to local dist/ if available
   const rootDist = path.join(ROOT_DIR, 'dist');
   if (fs.existsSync(path.join(rootDist, 'index.html'))) {
+    activeUiMode = 'local-offline';
     return startEmbeddedDistServer(rootDist);
   }
   return KAIRO_DEV_URL;
+}
+
+function isAllowedHostShellUrl(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    const liveOrigin = new URL(KAIRO_LIVE_URL).origin;
+    return (
+      parsed.origin === liveOrigin ||
+      parsed.hostname === '127.0.0.1' ||
+      parsed.hostname === 'localhost'
+    );
+  } catch {
+    return false;
+  }
 }
 
 function createMainWindow(startUrl) {
@@ -443,6 +524,35 @@ function createMainWindow(startUrl) {
     }
   });
 
+  // Keep the privileged host window locked strictly to Kairo's own UI origin
+  mainWindow.webContents.on('will-navigate', (event, navUrl) => {
+    if (!isAllowedHostShellUrl(navUrl)) {
+      event.preventDefault();
+      if (/^https?:\/\//i.test(navUrl) && mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('kairo:open-tab', navUrl);
+      }
+    }
+  });
+
+  // Seamless automatic fallback to bundled offline UI if Live OTA host fails to load
+  mainWindow.webContents.on('did-fail-load', async (_e, errorCode, _desc, validatedUrl, isMainFrame) => {
+    if (!isMainFrame || errorCode === -3) return;
+    if (validatedUrl && validatedUrl.startsWith(KAIRO_LIVE_URL)) {
+      const bundledDist = path.join(__dirname, 'dist');
+      if (fs.existsSync(path.join(bundledDist, 'index.html'))) {
+        try {
+          activeUiMode = 'local-offline';
+          const fallbackUrl = await startEmbeddedDistServer(bundledDist);
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.loadURL(fallbackUrl);
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+  });
+
   mainWindow.webContents.setUserAgent(CHROME_UA);
   mainWindow.loadURL(startUrl);
 
@@ -451,29 +561,50 @@ function createMainWindow(startUrl) {
   });
 }
 
-// Intercept every <webview> created inside Kairo to route target="_blank" links into Kairo Tabs
+function isOAuthOrPopupUrl(rawUrl) {
+  if (!rawUrl || rawUrl === 'about:blank') return true;
+  return /accounts\.google\.com|accounts\.youtube\.com|auth\.openai\.com|auth0\.openai\.com|chatgpt\.com\/api\/auth|openai\.com\/auth|appleid\.apple\.com|facebook\.com\/.*(oauth|login|dialog|sharer)|login\.microsoftonline\.com|login\.live\.com|github\.com\/login|\/oauth|\/gsi\/|signin|authorize/i.test(
+    rawUrl
+  );
+}
+
+// Intercept every <webview> and OAuth popup created inside Kairo
 app.on('web-contents-created', (_event, contents) => {
-  if (contents.getType() === 'webview') {
+  const type = contents.getType();
+  if (type === 'webview' || type === 'window') {
     contents.setUserAgent(CHROME_UA);
+  }
+
+  if (type === 'webview') {
+    const isIncog = contents.session === session.fromPartition('kairo-incognito');
+    const partition = isIncog ? 'kairo-incognito' : 'persist:kairo';
 
     contents.setWindowOpenHandler(({ url, disposition }) => {
-      if (!url || !/^https?:\/\//i.test(url)) {
-        return { action: 'deny' };
-      }
-      const isAuthPopup =
-        /accounts\.google\.com|appleid\.apple\.com|facebook\.com\/.*oauth|login\.microsoftonline\.com/i.test(
-          url
-        ) && disposition === 'new-window';
-      if (isAuthPopup) {
+      // Allow OAuth popups (including about:blank -> Google/OpenAI/Facebook GSI popups) preserving window.opener!
+      if (
+        (url === 'about:blank' && disposition === 'new-window') ||
+        (isOAuthOrPopupUrl(url) && (disposition === 'new-window' || disposition === 'foreground-tab' || disposition === 'default'))
+      ) {
         return {
           action: 'allow',
           overrideBrowserWindowOptions: {
-            width: 520,
-            height: 680,
+            width: 540,
+            height: 700,
             autoHideMenuBar: true,
+            backgroundColor: '#FFFFFF',
+            webPreferences: {
+              partition,
+              contextIsolation: true,
+              nodeIntegration: false,
+            },
           },
         };
       }
+
+      if (!url || !/^https?:\/\//i.test(url)) {
+        return { action: 'deny' };
+      }
+
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('kairo:open-tab', url);
       }
@@ -490,7 +621,24 @@ ipcMain.handle('kairo:get-info', () => ({
   chromeVersion: process.versions.chrome,
   adBlockLevel: currentAdBlockLevel,
   blockedCount: sessionBlockedCount,
+  updateMode: activeUiMode,
+  liveUiUrl: KAIRO_LIVE_URL,
 }));
+
+ipcMain.handle('kairo:reload-live-ui', async () => {
+  try {
+    await session.defaultSession.clearCache();
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      const target = app.isPackaged && (await checkRemoteLiveReady(KAIRO_LIVE_URL)) ? KAIRO_LIVE_URL : mainWindow.webContents.getURL();
+      activeUiMode = target.startsWith(KAIRO_LIVE_URL) ? 'live-ota' : activeUiMode;
+      await mainWindow.loadURL(target);
+      return { ok: true, mode: activeUiMode };
+    }
+    return { ok: false };
+  } catch {
+    return { ok: false };
+  }
+});
 
 ipcMain.handle('kairo:set-adblock', (_event, level) => {
   if (level === 'off' || level === 'standard' || level === 'strict') {
