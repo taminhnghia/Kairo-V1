@@ -10,45 +10,51 @@ jobs:
   build-windows:
     name: Build Windows Installer (.exe)
     runs-on: windows-latest
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
       - name: Install & Build Web UI
         run: |
-          npm install
+          npm install --legacy-peer-deps
           npm run build
       - name: Build Windows .exe Installer
         working-directory: electron
         run: |
-          npm install
+          npm install --legacy-peer-deps
           npm run build:win
       - name: Upload Windows Installer (.exe)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: Kairo-Browser-Windows-Installer
           path: electron/release/*.exe
+          if-no-files-found: error
 
   build-macos:
     name: Build macOS Installer (.dmg)
     runs-on: macos-latest
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
       - name: Install & Build Web UI
         run: |
-          npm install
+          npm install --legacy-peer-deps
           npm run build
       - name: Build macOS .dmg Installer (Apple Silicon + Intel)
         working-directory: electron
         run: |
-          npm install
+          npm install --legacy-peer-deps
           npm run build:mac
       - name: Upload macOS Installer (.dmg)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: Kairo-Browser-macOS-Installer
           path: electron/release/*.dmg
+          if-no-files-found: error

@@ -4,12 +4,12 @@ echo ====================================================
 echo   Kairo Browser - Dong goi bo cai dat Windows (.exe)
 echo ====================================================
 cd /d "%~dp0\.."
-call npm install
+call npm install --legacy-peer-deps
 if errorlevel 1 goto :err
 call npm run build
 if errorlevel 1 goto :err
 cd /d "%~dp0"
-call npm install
+call npm install --legacy-peer-deps
 if errorlevel 1 goto :err
 call npm run build:win
 if errorlevel 1 goto :err

@@ -7,10 +7,10 @@
   "scripts": {
     "start": "electron .",
     "start:prod": "KAIRO_PROD=1 electron .",
-    "prepare:dist": "node -e \"const fs=require('fs'),p=require('path');const src=p.resolve('..','dist');const dst=p.resolve('dist');if(!fs.existsSync(src)){console.error('Run npm run build in project root first');process.exit(1);}fs.rmSync(dst,{recursive:true,force:true});fs.cpSync(src,dst,{recursive:true});\"",
-    "build:win": "npm run prepare:dist && electron-builder --win --x64",
-    "build:mac": "npm run prepare:dist && electron-builder --mac",
-    "build:linux": "npm run prepare:dist && electron-builder --linux"
+    "prepare:dist": "node prepare-dist.cjs",
+    "build:win": "npm run prepare:dist && electron-builder --win --x64 --publish never",
+    "build:mac": "npm run prepare:dist && electron-builder --mac --publish never",
+    "build:linux": "npm run prepare:dist && electron-builder --linux --publish never"
   },
   "devDependencies": {
     "electron": "^33.2.1",
@@ -19,6 +19,7 @@
   "build": {
     "appId": "com.kairo.browser",
     "productName": "Kairo Browser",
+    "publish": null,
     "directories": {
       "output": "release"
     },
@@ -47,6 +48,7 @@
     },
     "mac": {
       "icon": "icon.png",
+      "identity": null,
       "artifactName": "Kairo-Browser-${version}-${arch}.dmg",
       "category": "public.app-category.productivity",
       "target": [
