@@ -365,8 +365,12 @@ export default function App() {
   // Silent background prefetch on hover (120ms debounce + deduplication)
   const prefetchUrl = useCallback(
     (rawUrl: string) => {
-      if (isElectronDesktop()) return;
       if (!rawUrl.startsWith('http://') && !rawUrl.startsWith('https://')) return;
+      const desktop = getDesktopBridge();
+      if (desktop) {
+        void desktop.preconnect?.(rawUrl);
+        return;
+      }
       const targetDomain = extractDomain(rawUrl);
       const effectiveAdBlock =
         (targetDomain && siteRules[targetDomain]?.adBlockLevel) || settings.adBlockLevel;
@@ -1750,7 +1754,7 @@ export default function App() {
                   placeholder={
                     isIncognitoActive
                       ? 'Duyệt ẩn danh không lưu dấu vết...'
-                      : 'Nhập địa chỉ web (youtube.com, vinaoffice.asia...) hoặc tìm kiếm (Ctrl+K)...'
+                      : 'Nhập địa chỉ web (roarcoffee.vn, vinaoffice.asia, nexoerp.asia...) hoặc tìm kiếm (Ctrl+K)...'
                   }
                   className="flex-1 min-w-0 bg-transparent text-xs sm:text-sm focus:outline-none placeholder:text-slate-400"
                 />
@@ -2300,50 +2304,125 @@ export default function App() {
           {isDraggingSplit && <div className="absolute inset-0 z-40 cursor-col-resize" />}
 
           <div
-            className="h-full min-w-0"
+            className="h-full min-w-0 relative"
             style={{ width: splitTab ? `${splitRatio}%` : '100%' }}
           >
-            <WebViewport
-              tab={activeTab}
-              isPrimary={true}
-              zoomPercent={zoomPercent}
-              darkWeb={darkWeb}
-              findOpen={findOpen}
-              onCloseFind={() => setFindOpen(false)}
-              settings={settings}
-              bookmarks={cloud.bookmarks}
-              devices={cloud.devices}
-              currentDeviceId={cloud.currentDeviceId}
-              totalAdsBlocked={cloud.totalAdsBlocked}
-              sleepingTabCount={sleepingTabCount}
-              highlights={highlights}
-              onAddHighlight={addHighlight}
-              onDeleteHighlight={deleteHighlight}
-              onSaveSelectionToNote={saveSelectionToNote}
-              onNavigate={(id, input, preferReader) =>
-                void navigateTab(
-                  id,
-                  input,
-                  preferReader ? { preferredRenderMode: 'reader' } : undefined
-                )
-              }
-              onPrefetch={prefetchUrl}
-              onReload={reloadTab}
-              onWakeTab={(id) => toggleTabSleep(id)}
-              onToggleRenderMode={toggleRenderMode}
-              onOpenPip={setPipVideo}
-              onSaveReadLater={saveToReadLater}
-              isSavedReadLater={Boolean(
-                activeTab.pageContent &&
-                  readLater.some((r) => r.url === activeTab.pageContent!.finalUrl)
-              )}
-              onAddBookmark={(item) => void cloud.addBookmark(item)}
-              onRemoveBookmark={(id) => void cloud.removeBookmark(id)}
-              onOpenCustomize={() => setSidePanel('customize')}
-              onOpenPasswords={() => setSidePanel('passwords')}
-              onOpenNotes={() => setSidePanel('notes')}
-              onSyncDesktopTab={syncDesktopTabMeta}
-            />
+            {isElectronDesktop() ? (
+              (() => {
+                // Keep up to 8 most-recently-active live tabs mounted warm for 0ms instant tab switching & background audio!
+                const warmDesktopTabs = workspaceTabs
+                  .filter(
+                    (t) =>
+                      t.id === activeTab.id ||
+                      (!t.isSleeping &&
+                        t.id !== splitTab?.id &&
+                        t.renderMode === 'live' &&
+                        /^https?:\/\//i.test(t.url))
+                  )
+                  .sort((a, b) =>
+                    a.id === activeTab.id
+                      ? -1
+                      : b.id === activeTab.id
+                      ? 1
+                      : b.lastActiveAt - a.lastActiveAt
+                  )
+                  .slice(0, 8);
+
+                return warmDesktopTabs.map((tabItem) => {
+                  const isCurrent = tabItem.id === activeTab.id;
+                  return (
+                    <div
+                      key={tabItem.id}
+                      className={isCurrent ? 'h-full w-full' : 'hidden'}
+                    >
+                      <WebViewport
+                        tab={tabItem}
+                        isPrimary={isCurrent}
+                        zoomPercent={zoomPercent}
+                        darkWeb={darkWeb}
+                        findOpen={isCurrent && findOpen}
+                        onCloseFind={() => setFindOpen(false)}
+                        settings={settings}
+                        bookmarks={cloud.bookmarks}
+                        devices={cloud.devices}
+                        currentDeviceId={cloud.currentDeviceId}
+                        totalAdsBlocked={cloud.totalAdsBlocked}
+                        sleepingTabCount={sleepingTabCount}
+                        highlights={highlights}
+                        onAddHighlight={addHighlight}
+                        onDeleteHighlight={deleteHighlight}
+                        onSaveSelectionToNote={saveSelectionToNote}
+                        onNavigate={(id, input, preferReader) =>
+                          void navigateTab(
+                            id,
+                            input,
+                            preferReader ? { preferredRenderMode: 'reader' } : undefined
+                          )
+                        }
+                        onPrefetch={prefetchUrl}
+                        onReload={reloadTab}
+                        onWakeTab={(id) => toggleTabSleep(id)}
+                        onToggleRenderMode={toggleRenderMode}
+                        onOpenPip={setPipVideo}
+                        onSaveReadLater={saveToReadLater}
+                        isSavedReadLater={Boolean(
+                          tabItem.pageContent &&
+                            readLater.some((r) => r.url === tabItem.pageContent!.finalUrl)
+                        )}
+                        onAddBookmark={(item) => void cloud.addBookmark(item)}
+                        onRemoveBookmark={(id) => void cloud.removeBookmark(id)}
+                        onOpenCustomize={() => setSidePanel('customize')}
+                        onOpenPasswords={() => setSidePanel('passwords')}
+                        onOpenNotes={() => setSidePanel('notes')}
+                        onSyncDesktopTab={syncDesktopTabMeta}
+                      />
+                    </div>
+                  );
+                });
+              })()
+            ) : (
+              <WebViewport
+                tab={activeTab}
+                isPrimary={true}
+                zoomPercent={zoomPercent}
+                darkWeb={darkWeb}
+                findOpen={findOpen}
+                onCloseFind={() => setFindOpen(false)}
+                settings={settings}
+                bookmarks={cloud.bookmarks}
+                devices={cloud.devices}
+                currentDeviceId={cloud.currentDeviceId}
+                totalAdsBlocked={cloud.totalAdsBlocked}
+                sleepingTabCount={sleepingTabCount}
+                highlights={highlights}
+                onAddHighlight={addHighlight}
+                onDeleteHighlight={deleteHighlight}
+                onSaveSelectionToNote={saveSelectionToNote}
+                onNavigate={(id, input, preferReader) =>
+                  void navigateTab(
+                    id,
+                    input,
+                    preferReader ? { preferredRenderMode: 'reader' } : undefined
+                  )
+                }
+                onPrefetch={prefetchUrl}
+                onReload={reloadTab}
+                onWakeTab={(id) => toggleTabSleep(id)}
+                onToggleRenderMode={toggleRenderMode}
+                onOpenPip={setPipVideo}
+                onSaveReadLater={saveToReadLater}
+                isSavedReadLater={Boolean(
+                  activeTab.pageContent &&
+                    readLater.some((r) => r.url === activeTab.pageContent!.finalUrl)
+                )}
+                onAddBookmark={(item) => void cloud.addBookmark(item)}
+                onRemoveBookmark={(id) => void cloud.removeBookmark(id)}
+                onOpenCustomize={() => setSidePanel('customize')}
+                onOpenPasswords={() => setSidePanel('passwords')}
+                onOpenNotes={() => setSidePanel('notes')}
+                onSyncDesktopTab={syncDesktopTabMeta}
+              />
+            )}
           </div>
 
           {splitTab && (

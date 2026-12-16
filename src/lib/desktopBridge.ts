@@ -16,6 +16,8 @@ export interface KairoDesktopBridge {
   setAdBlockLevel: (level: AdBlockLevel) => Promise<{ adBlockLevel: AdBlockLevel }>;
   clearBrowsingData: () => Promise<{ ok: boolean }>;
   openExternal: (url: string) => Promise<{ ok: boolean }>;
+  preconnect?: (url: string) => Promise<{ ok: boolean }>;
+  openGoogleSignIn?: (url: string, isIncognito?: boolean) => Promise<{ signedIn: boolean }>;
   onOpenTab: (callback: (url: string) => void) => () => void;
   onAdBlocked: (callback: (payload: { count: number; url: string }) => void) => () => void;
 }
@@ -36,6 +38,7 @@ export interface ElectronWebViewElement extends HTMLElement {
   setZoomFactor: (factor: number) => void;
   insertCSS: (css: string) => Promise<string>;
   removeInsertedCSS: (key: string) => Promise<void>;
+  executeJavaScript: (code: string, userGesture?: boolean) => Promise<unknown>;
   findInPage: (text: string, options?: { forward?: boolean; findNext?: boolean }) => number;
   stopFindInPage: (action: 'clearSelection' | 'keepSelection' | 'activateSelection') => void;
 }

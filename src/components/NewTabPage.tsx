@@ -359,7 +359,7 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Nhập địa chỉ web (vd: vinaoffice.asia, vnexpress.net) hoặc từ khóa tìm kiếm..."
+                placeholder="Nhập địa chỉ web (vd: roarcoffee.vn, vinaoffice.asia, nexoerp.asia) hoặc từ khóa tìm kiếm..."
                 className="flex-1 bg-transparent text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none"
               />
               <button
@@ -432,7 +432,7 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
                   type="text"
                   value={newTitle}
                   onChange={(e) => setNewTitle(e.target.value)}
-                  placeholder="Tên trang (vd: VinaOffice)"
+                  placeholder="Tên trang (vd: Roar Coffee)"
                   className="flex-1 h-9 px-3 rounded-xl text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-blue-600"
                   required
                 />
@@ -440,7 +440,7 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
                   type="text"
                   value={newUrl}
                   onChange={(e) => setNewUrl(e.target.value)}
-                  placeholder="Địa chỉ (vd: vinaoffice.asia)"
+                  placeholder="Địa chỉ (vd: roarcoffee.vn)"
                   className="flex-1 h-9 px-3 rounded-xl text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-blue-600"
                   required
                 />
@@ -453,7 +453,13 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
               </form>
             )}
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+            <div
+              className={`grid gap-3 ${
+                pinnedBookmarks.length <= 3
+                  ? 'grid-cols-1 sm:grid-cols-3'
+                  : 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4'
+              }`}
+            >
               {pinnedBookmarks.map((bm) => {
                 const domain = extractDomain(bm.url);
                 return (

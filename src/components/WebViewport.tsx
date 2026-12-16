@@ -405,6 +405,7 @@ export const WebViewport: React.FC<WebViewportProps> = ({
         isPrimary={isPrimary}
         zoomPercent={zoomPercent}
         darkWeb={darkWeb}
+        adBlockLevel={settings.adBlockLevel}
         findOpen={findOpen}
         onCloseFind={onCloseFind}
         onSyncMeta={onSyncDesktopTab}
@@ -505,7 +506,7 @@ export const WebViewport: React.FC<WebViewportProps> = ({
                 Không tìm thấy kết quả phù hợp cho từ khóa này.
               </p>
               <p className="text-xs text-slate-500">
-                Thử diễn đạt ngắn gọn hơn hoặc nhập trực tiếp tên miền trang web (ví dụ: youtube.com, vinaoffice.asia).
+                Thử diễn đạt ngắn gọn hơn hoặc nhập trực tiếp tên miền trang web (ví dụ: roarcoffee.vn, vinaoffice.asia, nexoerp.asia).
               </p>
             </div>
           ) : (

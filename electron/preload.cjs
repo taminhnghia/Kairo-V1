@@ -10,6 +10,9 @@ contextBridge.exposeInMainWorld('kairoDesktop', {
   setAdBlockLevel: (level) => ipcRenderer.invoke('kairo:set-adblock', level),
   clearBrowsingData: () => ipcRenderer.invoke('kairo:clear-browsing-data'),
   openExternal: (url) => ipcRenderer.invoke('kairo:open-external', url),
+  preconnect: (url) => ipcRenderer.invoke('kairo:preconnect', url),
+  openGoogleSignIn: (url, isIncognito) =>
+    ipcRenderer.invoke('kairo:google-signin', { url, isIncognito: Boolean(isIncognito) }),
 
   onOpenTab: (callback) => {
     const listener = (_event, url) => {

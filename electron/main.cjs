@@ -8,11 +8,45 @@ const KAIRO_PORT = Number(process.env.KAIRO_PORT || 3000);
 const KAIRO_DEV_URL = process.env.KAIRO_URL || `http://127.0.0.1:${KAIRO_PORT}`;
 const ROOT_DIR = path.resolve(__dirname, '..');
 
-// Modern Chrome User-Agent (removes Electron token so Google, Facebook, Shopee, WhatsApp Web work natively)
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.kairo.browser');
+}
+
+// Prevent Google BotGuard from flagging Electron as automation-controlled
+app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
+
+// Kairo Turbo Engine: HTTP/3 QUIC, GPU Rasterization, Zero-Copy, BackForwardCache, Parallel Downloads & 512MB Cache
+app.commandLine.appendSwitch('enable-quic');
+app.commandLine.appendSwitch('enable-gpu-rasterization');
+app.commandLine.appendSwitch('enable-zero-copy');
+app.commandLine.appendSwitch('enable-features', 'ParallelDownloading,BackForwardCache');
+app.commandLine.appendSwitch('disk-cache-size', String(512 * 1024 * 1024));
+
+// Build Chrome User-Agent matching the EXACT underlying Chromium version (zero Sec-CH-UA version mismatch!)
+const CHROME_VERSION = process.versions.chrome || '130.0.6723.118';
+const CHROME_MAJOR = CHROME_VERSION.split('.')[0];
 const CHROME_UA =
   process.platform === 'darwin'
-    ? 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
-    : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+    ? `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_VERSION} Safari/537.36`
+    : `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_VERSION} Safari/537.36`;
+
+// Strip Electron/kairo tokens globally across all webContents, webviews, and subrequests
+app.userAgentFallback = CHROME_UA;
+
+const AUTH_BYPASS_HOSTS = new Set([
+  'accounts.google.com',
+  'accounts.youtube.com',
+  'myaccount.google.com',
+  'gds.google.com',
+  'consent.google.com',
+  'consent.youtube.com',
+  'ogs.google.com',
+  'apis.google.com',
+  'ssl.gstatic.com',
+  'www.gstatic.com',
+  'recaptcha.net',
+  'google.com',
+]);
 
 // O(1) Set-based Chromium network-level Ad & Tracker blocklist
 const AD_TRACKER_SET = new Set([
@@ -42,6 +76,16 @@ const AD_TRACKER_SET = new Set([
   'eclick.vn',
   'blueseed.tv',
   'novanet.vn',
+  'adtimaserver.vn',
+  'adtima.vn',
+  'adx.vn',
+  'yomedia.vn',
+  'ureach.vn',
+  'novaon.vn',
+  'autoads.asia',
+  'mediavoice.vn',
+  'adbro.me',
+  'polyad.net',
   'ads.tiktok.com',
   'analytics.tiktok.com',
   'ads-twitter.com',
@@ -53,6 +97,24 @@ const AD_TRACKER_SET = new Set([
   'segment.io',
   'branch.io',
   'appsflyer.com',
+  'revcontent.com',
+  'zergnet.com',
+  'bidswitch.net',
+  'casalemedia.com',
+  'smartadserver.com',
+  'teads.tv',
+  'sharethrough.com',
+  '33across.com',
+  'indexww.com',
+  'lijit.com',
+  'yieldmo.com',
+  'fundingchoicesmessages.google.com',
+  'cdn.cookielaw.org',
+  'bat.bing.com',
+  'snap.licdn.com',
+  'ct.pinterest.com',
+  'tr.snapchat.com',
+  'imasdk.googleapis.com',
 ]);
 
 const STRICT_EXTRA_SET = new Set([
@@ -120,18 +182,36 @@ function hostMatchesSet(host, set) {
   return false;
 }
 
-function isUrlBlockedByAdShield(urlString) {
+function extractHostFast(urlString) {
+  if (!urlString) return '';
+  const start = urlString.indexOf('://');
+  if (start === -1) return '';
+  const hostStart = start + 3;
+  let hostEnd = urlString.indexOf('/', hostStart);
+  if (hostEnd === -1) hostEnd = urlString.length;
+  const colonIdx = urlString.indexOf(':', hostStart);
+  if (colonIdx !== -1 && colonIdx < hostEnd) hostEnd = colonIdx;
+  return urlString.slice(hostStart, hostEnd).toLowerCase();
+}
+
+function isUrlBlockedByAdShield(urlString, referrer) {
   if (currentAdBlockLevel === 'off') return false;
   try {
-    const start = urlString.indexOf('://');
-    if (start === -1) return false;
-    const hostStart = start + 3;
-    let hostEnd = urlString.indexOf('/', hostStart);
-    if (hostEnd === -1) hostEnd = urlString.length;
-    const colonIdx = urlString.indexOf(':', hostStart);
-    if (colonIdx !== -1 && colonIdx < hostEnd) hostEnd = colonIdx;
-    const host = urlString.slice(hostStart, hostEnd).toLowerCase();
+    const host = extractHostFast(urlString);
     if (!host || host === '127.0.0.1' || host === 'localhost') return false;
+    // Never block security/BotGuard/reCAPTCHA scripts during Google / YouTube authentication
+    if (hostMatchesSet(host, AUTH_BYPASS_HOSTS)) return false;
+    if (referrer) {
+      const refHost = extractHostFast(referrer);
+      if (
+        refHost === 'accounts.google.com' ||
+        refHost === 'accounts.youtube.com' ||
+        refHost === 'myaccount.google.com' ||
+        refHost === 'gds.google.com'
+      ) {
+        return false;
+      }
+    }
     if (hostMatchesSet(host, AD_TRACKER_SET)) return true;
     if (currentAdBlockLevel === 'strict' && hostMatchesSet(host, STRICT_EXTRA_SET)) return true;
     return false;
@@ -148,7 +228,21 @@ function configureSession(ses) {
       callback({ cancel: false });
       return;
     }
-    if (isUrlBlockedByAdShield(details.url)) {
+    // Always drop invisible telemetry pings & CSP reports for instant page responsiveness
+    if (
+      currentAdBlockLevel !== 'off' &&
+      (details.resourceType === 'ping' || details.resourceType === 'cspReport') &&
+      !details.url.includes('accounts.google.com')
+    ) {
+      sessionBlockedCount += 1;
+      pendingBlockedDelta += 1;
+      if (!adFlushTimer) {
+        adFlushTimer = setTimeout(flushBlockedCounter, 750);
+      }
+      callback({ cancel: true });
+      return;
+    }
+    if (isUrlBlockedByAdShield(details.url, details.referrer)) {
       sessionBlockedCount += 1;
       pendingBlockedDelta += 1;
       if (!adFlushTimer) {
@@ -159,6 +253,44 @@ function configureSession(ses) {
     }
     callback({ cancel: false });
   });
+
+  // Sanitize Client Hints (Sec-CH-UA) so Google never sees Electron brand or mismatched Chromium version
+  const cleanBrandHeader = `"Chromium";v="${CHROME_MAJOR}", "Google Chrome";v="${CHROME_MAJOR}", "Not?A_Brand";v="99"`;
+  const cleanFullVersionHeader = `"Chromium";v="${CHROME_VERSION}", "Google Chrome";v="${CHROME_VERSION}", "Not?A_Brand";v="99.0.0.0"`;
+
+  ses.webRequest.onBeforeSendHeaders({ urls: ['http://*/*', 'https://*/*'] }, (details, callback) => {
+    const headers = { ...details.requestHeaders };
+    headers['User-Agent'] = CHROME_UA;
+    for (const key of Object.keys(headers)) {
+      const lower = key.toLowerCase();
+      if (lower === 'sec-ch-ua') {
+        headers[key] = cleanBrandHeader;
+      } else if (lower === 'sec-ch-ua-full-version-list') {
+        headers[key] = cleanFullVersionHeader;
+      } else if (lower === 'x-requested-with') {
+        delete headers[key];
+      }
+    }
+    callback({ requestHeaders: headers });
+  });
+}
+
+async function clearStaleGoogleRejectionCookies(ses) {
+  try {
+    const googleCookies = await ses.cookies.get({ domain: 'google.com' });
+    const isSignedIn = googleCookies.some(
+      (c) => c.name === 'SID' || c.name === '__Secure-1PSID' || c.name === '__Secure-3PSID'
+    );
+    if (isSignedIn) return;
+    const accountCookies = await ses.cookies.get({ domain: 'accounts.google.com' });
+    for (const cookie of accountCookies) {
+      const protocol = cookie.secure ? 'https://' : 'http://';
+      const domain = cookie.domain.startsWith('.') ? cookie.domain.slice(1) : cookie.domain;
+      await ses.cookies.remove(`${protocol}${domain}${cookie.path || '/'}`, cookie.name).catch(() => {});
+    }
+  } catch {
+    // ignore cookie cleanup errors
+  }
 }
 
 function checkServerReady(url) {
@@ -282,7 +414,10 @@ async function resolveStartUrl() {
 }
 
 function createMainWindow(startUrl) {
-  const iconPath = path.join(__dirname, 'icon.png');
+  const winIconPath = path.join(__dirname, 'icon.ico');
+  const pngIconPath = path.join(__dirname, 'icon.png');
+  const iconPath =
+    process.platform === 'win32' && fs.existsSync(winIconPath) ? winIconPath : pngIconPath;
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 900,
@@ -384,10 +519,98 @@ ipcMain.handle('kairo:open-external', async (_event, rawUrl) => {
   return { ok: false };
 });
 
+// Turbo Hover Preconnect: warms DNS + TCP + TLS sockets BEFORE the user clicks a link/bookmark!
+ipcMain.handle('kairo:preconnect', (_event, rawUrl) => {
+  if (typeof rawUrl !== 'string' || !/^https?:\/\//i.test(rawUrl)) return { ok: false };
+  try {
+    const origin = new URL(rawUrl).origin;
+    const persistSes = session.fromPartition('persist:kairo');
+    persistSes.preconnect({ url: origin, numSockets: 2 });
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  }
+});
+
+// Clean top-level Chromium BrowserWindow for Google/YouTube Sign-In (shares persist:kairo session cookies!)
+ipcMain.handle('kairo:google-signin', async (_event, payload) => {
+  const targetUrl =
+    payload && typeof payload.url === 'string' && /^https?:\/\//i.test(payload.url)
+      ? payload.url
+      : 'https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fwww.youtube.com%2F';
+  const partition = payload && payload.isIncognito ? 'kairo-incognito' : 'persist:kairo';
+  const ses = session.fromPartition(partition);
+  await clearStaleGoogleRejectionCookies(ses);
+
+  return new Promise((resolve) => {
+    const winIconPath = path.join(__dirname, 'icon.ico');
+    const pngIconPath = path.join(__dirname, 'icon.png');
+    const iconPath =
+      process.platform === 'win32' && fs.existsSync(winIconPath) ? winIconPath : pngIconPath;
+
+    const authWin = new BrowserWindow({
+      width: 540,
+      height: 700,
+      parent: mainWindow || undefined,
+      modal: false,
+      title: 'Đăng nhập Google — Kairo Browser',
+      icon: fs.existsSync(iconPath) ? iconPath : undefined,
+      autoHideMenuBar: true,
+      backgroundColor: '#FFFFFF',
+      webPreferences: {
+        partition,
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+
+    let signedIn = false;
+    authWin.webContents.setUserAgent(CHROME_UA);
+
+    const checkSignedInRedirect = (navUrl) => {
+      try {
+        const parsed = new URL(navUrl);
+        if (
+          (parsed.hostname.endsWith('youtube.com') && !parsed.hostname.startsWith('accounts.')) ||
+          parsed.hostname === 'myaccount.google.com' ||
+          parsed.hostname === 'mail.google.com'
+        ) {
+          signedIn = true;
+          if (!authWin.isDestroyed()) authWin.close();
+        }
+      } catch {
+        // ignore
+      }
+    };
+
+    authWin.webContents.on('did-navigate', (_e, navUrl) => checkSignedInRedirect(navUrl));
+    authWin.webContents.on('did-redirect-navigation', (_e, navUrl) => checkSignedInRedirect(navUrl));
+    authWin.on('closed', () => resolve({ signedIn }));
+    authWin.loadURL(targetUrl, { userAgent: CHROME_UA });
+  });
+});
+
 app.whenReady().then(async () => {
+  const persistSes = session.fromPartition('persist:kairo');
+  const incogSes = session.fromPartition('kairo-incognito');
   configureSession(session.defaultSession);
-  configureSession(session.fromPartition('persist:kairo'));
-  configureSession(session.fromPartition('kairo-incognito'));
+  configureSession(persistSes);
+  configureSession(incogSes);
+  await clearStaleGoogleRejectionCookies(persistSes);
+
+  // Pre-warm DNS/TCP/TLS connections to default reference portals & Google on launch
+  for (const warmOrigin of [
+    'https://roarcoffee.vn',
+    'https://vinaoffice.asia',
+    'https://nexoerp.asia',
+    'https://www.google.com',
+  ]) {
+    try {
+      persistSes.preconnect({ url: warmOrigin, numSockets: 2 });
+    } catch {
+      // ignore
+    }
+  }
 
   const startUrl = await resolveStartUrl();
   createMainWindow(startUrl);

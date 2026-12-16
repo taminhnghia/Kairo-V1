@@ -31,6 +31,7 @@ import {
   DEFAULT_SETTINGS,
   detectDeviceInfo,
   getOrCreateLocalDeviceId,
+  LEGACY_DEFAULT_BOOKMARK_IDS,
 } from '../lib/browserData';
 
 const LOCAL_KEYS = {
@@ -74,9 +75,18 @@ export function useCloudSync() {
     ...DEFAULT_SETTINGS,
     ...readLocal<Partial<BrowserSettings>>(LOCAL_KEYS.settings, {}),
   }));
-  const [bookmarks, setBookmarks] = useState<BookmarkItem[]>(() =>
-    readLocal<BookmarkItem[]>(LOCAL_KEYS.bookmarks, DEFAULT_BOOKMARKS)
-  );
+  const [bookmarks, setBookmarks] = useState<BookmarkItem[]>(() => {
+    const saved = readLocal<BookmarkItem[]>(LOCAL_KEYS.bookmarks, DEFAULT_BOOKMARKS);
+    const migratedKey = 'kairo_default_bookmarks_v2';
+    if (localStorage.getItem(migratedKey) !== '1') {
+      localStorage.setItem(migratedKey, '1');
+      const customBookmarks = saved.filter((b) => !LEGACY_DEFAULT_BOOKMARK_IDS.has(b.id));
+      const next = [...DEFAULT_BOOKMARKS, ...customBookmarks];
+      localStorage.setItem(LOCAL_KEYS.bookmarks, JSON.stringify(next));
+      return next;
+    }
+    return saved;
+  });
   const [history, setHistory] = useState<HistoryItem[]>(() =>
     readLocal<HistoryItem[]>(LOCAL_KEYS.history, [])
   );
