@@ -1,0 +1,54 @@
+name: Build Kairo Browser Installers (Windows & macOS)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build-windows:
+    name: Build Windows Installer (.exe)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install & Build Web UI
+        run: |
+          npm install
+          npm run build
+      - name: Build Windows .exe Installer
+        working-directory: electron
+        run: |
+          npm install
+          npm run build:win
+      - name: Upload Windows Installer (.exe)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kairo-Browser-Windows-Installer
+          path: electron/release/*.exe
+
+  build-macos:
+    name: Build macOS Installer (.dmg)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install & Build Web UI
+        run: |
+          npm install
+          npm run build
+      - name: Build macOS .dmg Installer (Apple Silicon + Intel)
+        working-directory: electron
+        run: |
+          npm install
+          npm run build:mac
+      - name: Upload macOS Installer (.dmg)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kairo-Browser-macOS-Installer
+          path: electron/release/*.dmg

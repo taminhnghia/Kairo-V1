@@ -82,6 +82,12 @@ import { SiteFavicon } from './components/SiteFavicon';
 import { KairoLogo } from './components/KairoLogo';
 import { PipPlayerOverlay } from './components/PipPlayerOverlay';
 import { PinLockOverlay } from './components/PinLockOverlay';
+import { InstallAppButton, OfflineIndicator } from './components/InstallAppModal';
+import {
+  dispatchWebViewCommand,
+  getDesktopBridge,
+  isElectronDesktop,
+} from './lib/desktopBridge';
 
 const NOTES_LOCAL_KEY = 'kairo_quick_notes_v1';
 const READ_LATER_LOCAL_KEY = 'kairo_read_later_v1';
@@ -384,6 +390,55 @@ export default function App() {
       const normalized = normalizeOmniboxInput(rawInput);
 
       const targetDomain = normalized.type === 'url' ? extractDomain(normalized.target) : '';
+
+      // Native Electron Desktop Fast-Path: open 100% of websites directly in real Chromium <webview>!
+      if (
+        isElectronDesktop() &&
+        normalized.type === 'url' &&
+        options?.preferredRenderMode !== 'reader' &&
+        options?.preferredRenderMode !== 'clean'
+      ) {
+        let isTabIncognito = false;
+        setTabs((prev) =>
+          prev.map((tab) => {
+            if (tab.id !== tabId) return tab;
+            isTabIncognito = tab.isIncognito;
+            const nextStack = pushHistory
+              ? [...tab.historyStack.slice(0, tab.historyIndex + 1), normalized.target]
+              : tab.historyStack;
+            const nextIndex = pushHistory ? nextStack.length - 1 : tab.historyIndex;
+            return {
+              ...tab,
+              title: targetDomain || normalized.target,
+              url: normalized.target,
+              faviconUrl: targetDomain
+                ? `https://www.google.com/s2/favicons?sz=64&domain=${encodeURIComponent(targetDomain)}`
+                : null,
+              renderMode: 'live',
+              isSleeping: false,
+              isLoading: true,
+              error: null,
+              historyStack: nextStack,
+              historyIndex: nextIndex,
+              pageContent: null,
+              searchResults: null,
+              searchQuery: null,
+              lastActiveAt: Date.now(),
+            };
+          })
+        );
+        if (!isTabIncognito && targetDomain) {
+          void cloud.recordHistory({
+            title: targetDomain,
+            url: normalized.target,
+            domain: targetDomain,
+            adsBlockedCount: 0,
+            loadTimeMs: 1,
+          });
+        }
+        return;
+      }
+
       const effectiveAdBlock =
         (targetDomain && siteRules[targetDomain]?.adBlockLevel) || settings.adBlockLevel;
       const fetchOpts = {
@@ -805,9 +860,83 @@ export default function App() {
     [workspaceId, splitTabId]
   );
 
-  const toggleRenderMode = useCallback((tabId: string, mode: RenderMode) => {
-    setTabs((prev) => prev.map((t) => (t.id === tabId ? { ...t, renderMode: mode } : t)));
-  }, []);
+  const syncDesktopTabMeta = useCallback(
+    (
+      tabId: string,
+      patch: { url?: string; title?: string; faviconUrl?: string; isLoading?: boolean }
+    ) => {
+      setTabs((prev) =>
+        prev.map((t) => {
+          if (t.id !== tabId) return t;
+          const nextUrl = patch.url || t.url;
+          const nextStack =
+            patch.url && patch.url !== t.historyStack[t.historyIndex]
+              ? [...t.historyStack.slice(0, t.historyIndex + 1), patch.url]
+              : t.historyStack;
+          const nextIndex =
+            patch.url && patch.url !== t.historyStack[t.historyIndex]
+              ? nextStack.length - 1
+              : t.historyIndex;
+          return {
+            ...t,
+            url: nextUrl,
+            title: patch.title || t.title,
+            faviconUrl: patch.faviconUrl || t.faviconUrl,
+            isLoading: patch.isLoading ?? t.isLoading,
+            historyStack: nextStack,
+            historyIndex: nextIndex,
+          };
+        })
+      );
+    },
+    []
+  );
+
+  // Electron Desktop: sync AdBlock level, handle <webview> target="_blank" new tabs & live blocked counter
+  useEffect(() => {
+    const desktop = getDesktopBridge();
+    if (!desktop) return;
+    void desktop.setAdBlockLevel(settings.adBlockLevel);
+  }, [settings.adBlockLevel]);
+
+  useEffect(() => {
+    const desktop = getDesktopBridge();
+    if (!desktop) return;
+    const unsubOpen = desktop.onOpenTab((url) => {
+      const nextTab = createInitialTab(workspaceId, false);
+      setTabs((prev) => [...prev, nextTab]);
+      setActiveTabId(nextTab.id);
+      void navigateTab(nextTab.id, url);
+    });
+    const unsubAd = desktop.onAdBlocked(() => {
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.id === activeTabId ? { ...t, adsBlockedCount: (t.adsBlockedCount || 0) + 1 } : t
+        )
+      );
+    });
+    return () => {
+      unsubOpen();
+      unsubAd();
+    };
+  }, [workspaceId, activeTabId, navigateTab]);
+
+  const toggleRenderMode = useCallback(
+    (tabId: string, mode: RenderMode) => {
+      const target = tabs.find((t) => t.id === tabId);
+      setTabs((prev) => prev.map((t) => (t.id === tabId ? { ...t, renderMode: mode } : t)));
+      if (
+        isElectronDesktop() &&
+        target &&
+        (mode === 'reader' || mode === 'clean') &&
+        /^https?:\/\//i.test(target.url) &&
+        target.pageContent?.finalUrl !== target.url
+      ) {
+        void navigateTab(tabId, target.url, { pushHistory: false, preferredRenderMode: mode });
+      }
+    },
+    [tabs, navigateTab]
+  );
 
   // Tab Group actions (Color groups + Auto-Group by Domain)
   const assignTabColorGroup = useCallback(
@@ -1022,6 +1151,10 @@ export default function App() {
   const canGoForward = activeTab.historyIndex < activeTab.historyStack.length - 1;
 
   const goBack = () => {
+    if (isElectronDesktop() && activeTab.renderMode === 'live' && /^https?:\/\//i.test(activeTab.url)) {
+      dispatchWebViewCommand(activeTab.id, 'back');
+      return;
+    }
     if (!canGoBack) return;
     const nextIdx = activeTab.historyIndex - 1;
     const targetUrl = activeTab.historyStack[nextIdx];
@@ -1032,6 +1165,10 @@ export default function App() {
   };
 
   const goForward = () => {
+    if (isElectronDesktop() && activeTab.renderMode === 'live' && /^https?:\/\//i.test(activeTab.url)) {
+      dispatchWebViewCommand(activeTab.id, 'forward');
+      return;
+    }
     if (!canGoForward) return;
     const nextIdx = activeTab.historyIndex + 1;
     const targetUrl = activeTab.historyStack[nextIdx];
@@ -1044,6 +1181,10 @@ export default function App() {
   const reloadTab = (tabId: string) => {
     const target = tabs.find((t) => t.id === tabId);
     if (!target || target.url === 'kairo://newtab') return;
+    if (isElectronDesktop() && target.renderMode === 'live' && /^https?:\/\//i.test(target.url)) {
+      dispatchWebViewCommand(tabId, 'reload');
+      return;
+    }
     void navigateTab(tabId, target.url, { pushHistory: false, bypassCache: true });
   };
 
@@ -1593,9 +1734,11 @@ export default function App() {
                 />
 
                 {/* Inline Render Mode Switcher (replaces extra bar above webpages!) */}
-                {activePage && !activePage.youtube && !omniboxFocused && (
+                {((activePage && !activePage.youtube && !activePage.music) ||
+                  (isElectronDesktop() && /^https?:\/\//i.test(activeTab.url))) &&
+                  !omniboxFocused && (
                   <div className="hidden lg:flex items-center p-0.5 rounded-lg bg-slate-200/80 dark:bg-slate-800 shrink-0">
-                    {activePage.canEmbedDirect && (
+                    {(activePage?.canEmbedDirect || isElectronDesktop()) && (
                       <button
                         type="button"
                         onClick={() => toggleRenderMode(activeTab.id, 'live')}
@@ -1962,6 +2105,8 @@ export default function App() {
               <Palette className="w-4 h-4" />
             </button>
 
+            <InstallAppButton />
+
             <button
               type="button"
               onClick={() => setSidePanel(sidePanel === 'sync' ? null : 'sync')}
@@ -2175,6 +2320,7 @@ export default function App() {
               onOpenCustomize={() => setSidePanel('customize')}
               onOpenPasswords={() => setSidePanel('passwords')}
               onOpenNotes={() => setSidePanel('notes')}
+              onSyncDesktopTab={syncDesktopTabMeta}
             />
           </div>
 
@@ -2267,6 +2413,7 @@ export default function App() {
                     onOpenCustomize={() => setSidePanel('customize')}
                     onOpenPasswords={() => setSidePanel('passwords')}
                     onOpenNotes={() => setSidePanel('notes')}
+                    onSyncDesktopTab={syncDesktopTabMeta}
                   />
                 </div>
               </div>
@@ -2469,6 +2616,7 @@ export default function App() {
         onOpenPanel={setSidePanel}
         onNavigateActive={(input) => void navigateTab(activeTab.id, input)}
       />
+      <OfflineIndicator />
     </div>
   );
 }

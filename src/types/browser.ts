@@ -159,6 +159,35 @@ export interface YouTubePageData {
   videos: YouTubeVideoItem[];
 }
 
+export type MusicCategoryKey = 'zingchart' | 'vpop' | 'bolero' | 'rap' | 'usuk' | 'kpop' | 'edm';
+
+export interface MusicLyricLine {
+  timeSec: number;
+  text: string;
+}
+
+export interface MusicTrack {
+  id: string;
+  code?: string;
+  title: string;
+  artists: string;
+  album?: string;
+  duration: number;
+  thumbnail: string;
+  rank?: number;
+  source: 'zingmp3' | 'itunes' | 'deezer';
+  previewUrl?: string;
+  lyricUrl?: string;
+  isFullMp3: boolean;
+}
+
+export interface MusicPageData {
+  portalName: 'Zing MP3' | 'NhacCuaTui';
+  activeCategory: MusicCategoryKey;
+  query: string;
+  tracks: MusicTrack[];
+}
+
 export interface PageContent {
   title: string;
   description: string;
@@ -178,6 +207,7 @@ export interface PageContent {
   quickLinks: Array<{ text: string; href: string }>;
   sanitizedHtml: string;
   youtube?: YouTubePageData;
+  music?: MusicPageData;
   fromCache: boolean;
   loadTimeMs: number;
 }

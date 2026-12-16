@@ -1,0 +1,66 @@
+{
+  "name": "kairo-browser-desktop",
+  "version": "1.0.0",
+  "description": "Kairo Browser Desktop Edition — Trình duyệt nhân Chromium hỗ trợ 100% website (Facebook, Shopee, Gmail, YouTube, Zing MP3).",
+  "main": "main.cjs",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "start:prod": "KAIRO_PROD=1 electron .",
+    "prepare:dist": "node -e \"const fs=require('fs'),p=require('path');const src=p.resolve('..','dist');const dst=p.resolve('dist');if(!fs.existsSync(src)){console.error('Run npm run build in project root first');process.exit(1);}fs.rmSync(dst,{recursive:true,force:true});fs.cpSync(src,dst,{recursive:true});\"",
+    "build:win": "npm run prepare:dist && electron-builder --win --x64",
+    "build:mac": "npm run prepare:dist && electron-builder --mac",
+    "build:linux": "npm run prepare:dist && electron-builder --linux"
+  },
+  "devDependencies": {
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.kairo.browser",
+    "productName": "Kairo Browser",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "icon.png",
+      "package.json",
+      "dist/**/*"
+    ],
+    "win": {
+      "icon": "icon.png",
+      "artifactName": "Kairo-Browser-Setup-${version}.exe",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    },
+    "mac": {
+      "icon": "icon.png",
+      "artifactName": "Kairo-Browser-${version}-${arch}.dmg",
+      "category": "public.app-category.productivity",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": ["arm64", "x64"]
+        }
+      ]
+    },
+    "linux": {
+      "icon": "icon.png",
+      "artifactName": "Kairo-Browser-${version}.AppImage",
+      "target": ["AppImage"],
+      "category": "Network"
+    }
+  }
+}

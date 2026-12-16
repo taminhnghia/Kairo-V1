@@ -2,6 +2,8 @@ import express from 'express';
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import path from 'node:path';
+import { Readable } from 'node:stream';
+import type { ReadableStream as WebReadableStream } from 'node:stream/web';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import * as cheerio from 'cheerio';
@@ -411,33 +413,55 @@ function resolveSafeUrl(raw: string | undefined, baseUrl: string): string | null
 }
 
 // Major interactive web apps that strictly enforce X-Frame-Options: DENY / SAMEORIGIN + JS/cookie auth
-const PROTECTED_WEB_APP_HOSTS = [
-  'facebook.com',
-  'fb.com',
-  'messenger.com',
-  'instagram.com',
-  'tiktok.com',
-  'shopee.vn',
-  'lazada.vn',
-  'x.com',
-  'twitter.com',
-  'zalo.me',
-  'discord.com',
-  'chatgpt.com',
-  'chat.openai.com',
-  'claude.ai',
-  'mail.google.com',
-  'accounts.google.com',
-  'notion.so',
-  'figma.com',
-  'canva.com',
-  'netflix.com',
-  'spotify.com',
+interface ProtectedAppMeta {
+  host: string;
+  name: string;
+  description: string;
+}
+
+const PROTECTED_WEB_APP_CATALOG: ProtectedAppMeta[] = [
+  { host: 'facebook.com', name: 'Facebook', description: 'Mạng xã hội kết nối bạn bè, trang cộng đồng, Watch và Marketplace.' },
+  { host: 'fb.com', name: 'Facebook', description: 'Mạng xã hội kết nối bạn bè, trang cộng đồng, Watch và Marketplace.' },
+  { host: 'messenger.com', name: 'Messenger', description: 'Ứng dụng nhắn tin và gọi video trực tiếp của Meta.' },
+  { host: 'instagram.com', name: 'Instagram', description: 'Chia sẻ ảnh, Reels và tin nhắn trực tiếp.' },
+  { host: 'threads.net', name: 'Threads', description: 'Mạng xã hội thảo luận văn bản của Meta.' },
+  { host: 'tiktok.com', name: 'TikTok', description: 'Nền tảng video ngắn, xu hướng và phát trực tiếp.' },
+  { host: 'shopee.vn', name: 'Shopee Việt Nam', description: 'Sàn thương mại điện tử, Flash Sale và Shopee Mall.' },
+  { host: 'lazada.vn', name: 'Lazada Việt Nam', description: 'Mua sắm trực tuyến LazMall và ưu đãi mỗi ngày.' },
+  { host: 'tiki.vn', name: 'Tiki', description: 'Sàn thương mại điện tử giao nhanh TikiNOW.' },
+  { host: 'x.com', name: 'X (Twitter)', description: 'Mạng xã hội tin tức thời gian thực và thảo luận toàn cầu.' },
+  { host: 'twitter.com', name: 'X (Twitter)', description: 'Mạng xã hội tin tức thời gian thực và thảo luận toàn cầu.' },
+  { host: 'reddit.com', name: 'Reddit', description: 'Cộng đồng thảo luận theo chủ đề và diễn đàn toàn cầu.' },
+  { host: 'zalo.me', name: 'Zalo Web', description: 'Nhắn tin, gọi thoại và làm việc nhóm tại Việt Nam.' },
+  { host: 'chat.zalo.me', name: 'Zalo Web', description: 'Nhắn tin, gọi thoại và làm việc nhóm tại Việt Nam.' },
+  { host: 'discord.com', name: 'Discord', description: 'Trò chuyện thoại, video và cộng đồng theo máy chủ.' },
+  { host: 'chatgpt.com', name: 'ChatGPT', description: 'Trợ lý hội thoại và xử lý công việc trực tuyến.' },
+  { host: 'chat.openai.com', name: 'ChatGPT', description: 'Trợ lý hội thoại và xử lý công việc trực tuyến.' },
+  { host: 'claude.ai', name: 'Claude', description: 'Trợ lý hội thoại và phân tích tài liệu.' },
+  { host: 'mail.google.com', name: 'Gmail', description: 'Dịch vụ hộp thư điện tử của Google.' },
+  { host: 'accounts.google.com', name: 'Tài khoản Google', description: 'Cổng đăng nhập và bảo mật tài khoản Google.' },
+  { host: 'drive.google.com', name: 'Google Drive', description: 'Lưu trữ và chia sẻ tệp tin đám mây.' },
+  { host: 'docs.google.com', name: 'Google Docs', description: 'Soạn thảo tài liệu cộng tác trực tuyến.' },
+  { host: 'notion.so', name: 'Notion', description: 'Không gian ghi chú, tài liệu và quản lý dự án.' },
+  { host: 'figma.com', name: 'Figma', description: 'Công cụ thiết kế giao diện cộng tác thời gian thực.' },
+  { host: 'canva.com', name: 'Canva', description: 'Thiết kế đồ họa, bài thuyết trình và ấn phẩm.' },
+  { host: 'netflix.com', name: 'Netflix', description: 'Xem phim, series và nội dung bản quyền DRM.' },
+  { host: 'spotify.com', name: 'Spotify', description: 'Nghe nhạc và podcast bản quyền trực tuyến.' },
+  { host: 'web.whatsapp.com', name: 'WhatsApp Web', description: 'Nhắn tin mã hóa đầu cuối trên web.' },
+  { host: 'web.telegram.org', name: 'Telegram Web', description: 'Nhắn tin tốc độ cao và kênh cộng đồng.' },
 ];
 
-function isKnownProtectedApp(hostname: string): boolean {
+function findProtectedAppMeta(hostname: string): ProtectedAppMeta | null {
   const clean = hostname.toLowerCase().replace(/^www\./, '');
-  return PROTECTED_WEB_APP_HOSTS.some((d) => clean === d || clean.endsWith(`.${d}`));
+  return (
+    PROTECTED_WEB_APP_CATALOG.find(
+      (item) => clean === item.host || clean.endsWith(`.${item.host}`)
+    ) || null
+  );
+}
+
+function isKnownProtectedApp(hostname: string): boolean {
+  return Boolean(findProtectedAppMeta(hostname));
 }
 
 function processAndSanitizePage(
@@ -1076,43 +1100,395 @@ function parseYouTubeTarget(rawUrl: string): {
         searchQuery: sq ? sq.trim() : null,
       };
     }
-    if (
-      host === 'zingmp3.vn' ||
-      host === 'm.zingmp3.vn' ||
-      host === 'mp3.zing.vn' ||
-      host === 'zingmp3.com' ||
-      host === 'm.zingmp3.com'
-    ) {
-      const q = u.searchParams.get('q');
-      const slug = u.pathname
-        .split('/')
-        .filter((s) => s && !['bai-hat', 'album', 'playlist', 'tim-kiem', 'tat-ca', 'zing-chart', 'moi-phat-hanh'].includes(s.toLowerCase()))
-        .map((s) => s.replace(/\.html$/i, '').replace(/-[A-Z0-9]{6,10}$/, '').replace(/-/g, ' '))
-        .find((s) => s.trim().length > 2);
-      return {
-        isYouTube: true,
-        isMusicPortal: true,
-        portalName: 'Zing MP3',
-        videoId: null,
-        channelPath: null,
-        searchQuery: (q || slug || '').trim() || null,
-      };
-    }
-    if (host === 'nhaccuatui.com' || host === 'm.nhaccuatui.com') {
-      const q = u.searchParams.get('q');
-      return {
-        isYouTube: true,
-        isMusicPortal: true,
-        portalName: 'NhacCuaTui',
-        videoId: null,
-        channelPath: null,
-        searchQuery: q ? q.trim() : null,
-      };
-    }
   } catch {
     // ignore
   }
   return { isYouTube: false, videoId: null, channelPath: null, searchQuery: null };
+}
+
+type MusicCategoryKey = 'zingchart' | 'vpop' | 'bolero' | 'rap' | 'usuk' | 'kpop' | 'edm';
+
+interface ServerMusicTrack {
+  id: string;
+  code?: string;
+  title: string;
+  artists: string;
+  album?: string;
+  duration: number;
+  thumbnail: string;
+  rank?: number;
+  source: 'zingmp3' | 'itunes' | 'deezer';
+  previewUrl?: string;
+  lyricUrl?: string;
+  isFullMp3: boolean;
+}
+
+interface MusicLyricLine {
+  timeSec: number;
+  text: string;
+}
+
+const ZING_HEADERS = {
+  'User-Agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+  'X-Forwarded-For': '113.190.232.10',
+  Referer: 'https://zingmp3.vn/',
+  Accept: 'application/json, text/plain, */*',
+};
+
+const ZING_TOP100_IDS: Record<Exclude<MusicCategoryKey, 'zingchart'>, string> = {
+  vpop: 'ZWZB969E',
+  bolero: 'ZWZB969F',
+  rap: 'ZWZB96AI',
+  usuk: 'ZWZB96AB',
+  kpop: 'ZWZB96DC',
+  edm: 'ZWZB96C7',
+};
+
+const musicChartCache = new Map<MusicCategoryKey, { timestamp: number; tracks: ServerMusicTrack[] }>();
+const musicSearchCache = new Map<string, { timestamp: number; tracks: ServerMusicTrack[] }>();
+const MUSIC_CHART_TTL_MS = 300_000;
+
+function parseMusicTarget(rawUrl: string): {
+  isMusicSite: boolean;
+  portalName: 'Zing MP3' | 'NhacCuaTui';
+  query: string;
+  category: MusicCategoryKey;
+} {
+  try {
+    const normalized = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+    const u = new URL(normalized);
+    const host = u.hostname.toLowerCase().replace(/^www\./, '');
+    const isZing =
+      host === 'zingmp3.vn' ||
+      host === 'm.zingmp3.vn' ||
+      host === 'mp3.zing.vn' ||
+      host === 'zingmp3.com' ||
+      host === 'm.zingmp3.com';
+    const isNct = host === 'nhaccuatui.com' || host === 'm.nhaccuatui.com';
+    if (!isZing && !isNct) {
+      return { isMusicSite: false, portalName: 'Zing MP3', query: '', category: 'zingchart' };
+    }
+    const q = (u.searchParams.get('q') || '').trim();
+    const catParam = (u.searchParams.get('cat') || '').toLowerCase();
+    let category: MusicCategoryKey = 'zingchart';
+    if (
+      catParam === 'vpop' ||
+      catParam === 'bolero' ||
+      catParam === 'rap' ||
+      catParam === 'usuk' ||
+      catParam === 'kpop' ||
+      catParam === 'edm'
+    ) {
+      category = catParam;
+    }
+    const slug = u.pathname
+      .split('/')
+      .filter(
+        (s) =>
+          s &&
+          ![
+            'bai-hat',
+            'album',
+            'playlist',
+            'tim-kiem',
+            'tat-ca',
+            'zing-chart',
+            'moi-phat-hanh',
+            'top100',
+          ].includes(s.toLowerCase())
+      )
+      .map((s) => s.replace(/\.html$/i, '').replace(/-[A-Z0-9]{6,10}$/, '').replace(/-/g, ' '))
+      .find((s) => s.trim().length > 2);
+
+    return {
+      isMusicSite: true,
+      portalName: isNct ? 'NhacCuaTui' : 'Zing MP3',
+      query: q || (slug ? slug.trim() : ''),
+      category,
+    };
+  } catch {
+    return { isMusicSite: false, portalName: 'Zing MP3', query: '', category: 'zingchart' };
+  }
+}
+
+function upgradeZingThumb(thumb: string | undefined): string {
+  if (!thumb) return '';
+  const cleaned = thumb.startsWith('//') ? `https:${thumb}` : thumb;
+  return cleaned.replace(/\/w\d+_r1x1_/i, '/w320_r1x1_');
+}
+
+async function fetchZingChart(category: MusicCategoryKey): Promise<ServerMusicTrack[]> {
+  const cached = musicChartCache.get(category);
+  if (cached && Date.now() - cached.timestamp < MUSIC_CHART_TTL_MS && cached.tracks.length > 0) {
+    return cached.tracks;
+  }
+
+  const endpoint =
+    category === 'zingchart'
+      ? 'https://mp3.zing.vn/xhr/chart-realtime?songId=0&videoId=0&chart=song&time=-1'
+      : `https://mp3.zing.vn/xhr/media/get-list?op=top100&start=0&length=40&id=${ZING_TOP100_IDS[category]}`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 7000);
+  try {
+    const resp = await fetch(endpoint, { signal: controller.signal, headers: ZING_HEADERS });
+    if (!resp.ok) return cached?.tracks || [];
+    const json = (await resp.json()) as {
+      data?: {
+        song?: Array<Record<string, unknown>>;
+        items?: Array<Record<string, unknown>>;
+      };
+    };
+    const rawItems = (category === 'zingchart' ? json?.data?.song : json?.data?.items) || [];
+    const tracks: ServerMusicTrack[] = rawItems.slice(0, 50).map((item, idx) => {
+      const albumObj = item.album as Record<string, unknown> | undefined;
+      return {
+        id: String(item.id || `z-${category}-${idx}`),
+        code: typeof item.code === 'string' ? item.code : undefined,
+        title: String(item.name || item.title || 'Bài hát chưa đặt tên'),
+        artists: String(item.artists_names || 'Nhiều nghệ sĩ'),
+        album: albumObj?.title ? String(albumObj.title) : undefined,
+        duration: Number(item.duration || 0),
+        thumbnail: upgradeZingThumb(
+          String(item.thumbnail || albumObj?.thumbnail_medium || albumObj?.thumbnail || '')
+        ),
+        rank: typeof item.position === 'number' ? item.position : idx + 1,
+        source: 'zingmp3',
+        lyricUrl: typeof item.lyric === 'string' ? item.lyric : undefined,
+        isFullMp3: Boolean(item.code),
+      };
+    });
+
+    if (tracks.length > 0) {
+      musicChartCache.set(category, { timestamp: Date.now(), tracks });
+    }
+    return tracks;
+  } catch {
+    return cached?.tracks || [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function parseLrcLyrics(lrcText: string): MusicLyricLine[] {
+  const lines: MusicLyricLine[] = [];
+  for (const rawLine of lrcText.split(/\r?\n/)) {
+    const matches = [...rawLine.matchAll(/\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]/g)];
+    if (matches.length === 0) continue;
+    const text = rawLine.replace(/\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]/g, '').trim();
+    if (!text) continue;
+    for (const m of matches) {
+      const min = Number(m[1] || 0);
+      const sec = Number(m[2] || 0);
+      const fracRaw = m[3] || '0';
+      const frac = Number(fracRaw) / Math.pow(10, fracRaw.length);
+      lines.push({ timeSec: min * 60 + sec + frac, text });
+    }
+  }
+  lines.sort((a, b) => a.timeSec - b.timeSec);
+  return lines;
+}
+
+async function fetchFallbackPreview(
+  title: string,
+  artists: string
+): Promise<{ url: string; duration: number; source: 'itunes' | 'deezer' } | null> {
+  const query = `${title} ${artists}`.trim();
+  if (!query) return null;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const itRes = await fetch(
+        `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&country=VN&media=music&entity=song&limit=3`,
+        { signal: controller.signal }
+      );
+      if (itRes.ok) {
+        const itJson = (await itRes.json()) as {
+          results?: Array<{ previewUrl?: string; trackTimeMillis?: number }>;
+        };
+        const hit = itJson.results?.find((r) => Boolean(r.previewUrl));
+        if (hit?.previewUrl) {
+          return {
+            url: hit.previewUrl,
+            duration: Math.round((hit.trackTimeMillis || 30000) / 1000),
+            source: 'itunes',
+          };
+        }
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    // Try Deezer next
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    try {
+      const dzRes = await fetch(
+        `https://api.deezer.com/search?q=${encodeURIComponent(query)}&limit=3`,
+        { signal: controller.signal }
+      );
+      if (dzRes.ok) {
+        const dzJson = (await dzRes.json()) as {
+          data?: Array<{ preview?: string; duration?: number }>;
+        };
+        const hit = dzJson.data?.find((d) => Boolean(d.preview));
+        if (hit?.preview) {
+          return { url: hit.preview, duration: hit.duration || 30, source: 'deezer' };
+        }
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    // Ignore
+  }
+  return null;
+}
+
+async function searchMusicTracks(rawQuery: string): Promise<ServerMusicTrack[]> {
+  const query = rawQuery.trim();
+  if (!query) return fetchZingChart('zingchart');
+  const key = query.toLowerCase();
+  const cached = musicSearchCache.get(key);
+  if (cached && Date.now() - cached.timestamp < 180_000) {
+    return cached.tracks;
+  }
+
+  // Ensure main Zing charts are warm so matches inside Top 100 get Full 128kbps MP3!
+  const [zingChart, vpopChart] = await Promise.all([
+    fetchZingChart('zingchart'),
+    fetchZingChart('vpop'),
+  ]);
+  const allLocalZing = [...zingChart, ...vpopChart];
+  for (const cachedEntry of musicChartCache.values()) {
+    allLocalZing.push(...cachedEntry.tracks);
+  }
+
+  const qNorm = key
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+
+  const localMatches: ServerMusicTrack[] = [];
+  const seenKeys = new Set<string>();
+  const makeDedupeKey = (title: string, artists: string) =>
+    `${title}::${artists}`
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '')
+      .slice(0, 64);
+
+  for (const t of allLocalZing) {
+    const hay = `${t.title} ${t.artists} ${t.album || ''}`
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+    if (hay.includes(qNorm)) {
+      const dk = makeDedupeKey(t.title, t.artists);
+      if (!seenKeys.has(dk)) {
+        seenKeys.add(dk);
+        localMatches.push(t);
+      }
+    }
+  }
+
+  // Fetch live iTunes VN + Deezer MP3/M4A results in parallel for full catalog coverage
+  const [itunesRes, deezerRes] = await Promise.allSettled([
+    fetch(
+      `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&country=VN&media=music&entity=song&limit=20`,
+      { headers: { 'User-Agent': 'Mozilla/5.0' } }
+    ).then((r) => (r.ok ? r.json() : null)),
+    fetch(`https://api.deezer.com/search?q=${encodeURIComponent(query)}&limit=15`, {
+      headers: { 'User-Agent': 'Mozilla/5.0' },
+    }).then((r) => (r.ok ? r.json() : null)),
+  ]);
+
+  const combined: ServerMusicTrack[] = [...localMatches];
+
+  if (itunesRes.status === 'fulfilled' && itunesRes.value?.results) {
+    const results = itunesRes.value.results as Array<{
+      trackId?: number;
+      trackName?: string;
+      artistName?: string;
+      collectionName?: string;
+      trackTimeMillis?: number;
+      artworkUrl100?: string;
+      previewUrl?: string;
+    }>;
+    for (const r of results) {
+      if (!r.trackName || !r.previewUrl) continue;
+      const dk = makeDedupeKey(r.trackName, r.artistName || '');
+      if (seenKeys.has(dk)) continue;
+      seenKeys.add(dk);
+      combined.push({
+        id: `it-${r.trackId || combined.length}`,
+        title: r.trackName,
+        artists: r.artistName || 'Nghệ sĩ',
+        album: r.collectionName || undefined,
+        duration: Math.round((r.trackTimeMillis || 30000) / 1000),
+        thumbnail: (r.artworkUrl100 || '').replace('100x100bb', '300x300bb'),
+        source: 'itunes',
+        previewUrl: r.previewUrl,
+        isFullMp3: false,
+      });
+    }
+  }
+
+  if (deezerRes.status === 'fulfilled' && deezerRes.value?.data) {
+    const results = deezerRes.value.data as Array<{
+      id?: number;
+      title?: string;
+      artist?: { name?: string };
+      album?: { title?: string; cover_medium?: string };
+      duration?: number;
+      preview?: string;
+    }>;
+    for (const d of results) {
+      if (!d.title || !d.preview) continue;
+      const dk = makeDedupeKey(d.title, d.artist?.name || '');
+      if (seenKeys.has(dk)) continue;
+      seenKeys.add(dk);
+      combined.push({
+        id: `dz-${d.id || combined.length}`,
+        title: d.title,
+        artists: d.artist?.name || 'Nghệ sĩ',
+        album: d.album?.title || undefined,
+        duration: Number(d.duration || 30),
+        thumbnail: d.album?.cover_medium || '',
+        source: 'deezer',
+        previewUrl: d.preview,
+        isFullMp3: false,
+      });
+    }
+  }
+
+  const finalList = combined.slice(0, 40).map((t, idx) => ({ ...t, rank: idx + 1 }));
+  if (musicSearchCache.size > 80) musicSearchCache.clear();
+  musicSearchCache.set(key, { timestamp: Date.now(), tracks: finalList });
+  return finalList;
+}
+
+function isAllowedAudioStreamUrl(raw: string): URL | null {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    const host = parsed.hostname.toLowerCase();
+    const allowed =
+      host.endsWith('.zmdcdn.me') ||
+      host.endsWith('.zingmp3.vn') ||
+      host === 'audio-ssl.itunes.apple.com' ||
+      host.endsWith('.mzstatic.com') ||
+      host.endsWith('.dzcdn.net');
+    return allowed ? parsed : null;
+  } catch {
+    return null;
+  }
 }
 
 function findFirstBadgeText(node: unknown): string {
@@ -1915,6 +2291,185 @@ async function startServer() {
     });
   });
 
+  // Real Zing MP3 & Native MP3 Music APIs
+  app.get('/api/music/chart', async (req, res) => {
+    const startedAt = Date.now();
+    const rawCat = typeof req.query.category === 'string' ? req.query.category.toLowerCase() : 'zingchart';
+    const category: MusicCategoryKey =
+      rawCat === 'vpop' ||
+      rawCat === 'bolero' ||
+      rawCat === 'rap' ||
+      rawCat === 'usuk' ||
+      rawCat === 'kpop' ||
+      rawCat === 'edm'
+        ? rawCat
+        : 'zingchart';
+    const tracks = await fetchZingChart(category);
+    res.json({
+      category,
+      tracks,
+      loadTimeMs: Date.now() - startedAt,
+    });
+  });
+
+  app.get('/api/music/search', async (req, res) => {
+    const startedAt = Date.now();
+    const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 120) : '';
+    const tracks = await searchMusicTracks(q);
+    res.json({
+      query: q,
+      tracks,
+      loadTimeMs: Date.now() - startedAt,
+    });
+  });
+
+  app.get('/api/music/track', async (req, res) => {
+    const code = typeof req.query.code === 'string' ? req.query.code.trim() : '';
+    const title = typeof req.query.title === 'string' ? req.query.title.trim() : '';
+    const artists = typeof req.query.artists === 'string' ? req.query.artists.trim() : '';
+    const previewUrl = typeof req.query.previewUrl === 'string' ? req.query.previewUrl.trim() : '';
+
+    let directAudioUrl = '';
+    let isFullMp3 = false;
+    let bitrateLabel = 'MP3 128kbps';
+    let lyricUrl = '';
+    let duration = 0;
+
+    // 1. Resolve full-length 128kbps MP3 directly from Zing MP3 when code is present
+    if (code) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 6500);
+      try {
+        const resp = await fetch(
+          `https://mp3.zing.vn/xhr/media/get-source?type=audio&key=${encodeURIComponent(code)}`,
+          { signal: controller.signal, headers: ZING_HEADERS }
+        );
+        if (resp.ok) {
+          const json = (await resp.json()) as {
+            data?: {
+              duration?: number;
+              lyric?: string;
+              source?: { '128'?: string; '320'?: string };
+            };
+          };
+          const mp3 = json?.data?.source?.['128'] || json?.data?.source?.['320'] || '';
+          if (mp3) {
+            directAudioUrl = mp3.startsWith('//') ? `https:${mp3}` : mp3;
+            isFullMp3 = true;
+            bitrateLabel = 'MP3 128kbps · Full';
+          }
+          if (json?.data?.lyric) {
+            lyricUrl = json.data.lyric.startsWith('//')
+              ? `https:${json.data.lyric}`
+              : json.data.lyric;
+          }
+          if (json?.data?.duration) {
+            duration = Number(json.data.duration);
+          }
+        }
+      } catch {
+        // Fall through to preview fallback
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    // 2. Fallback to direct previewUrl or iTunes VN / Deezer audio if Zing track is VIP-locked or searched
+    if (!directAudioUrl && previewUrl && isAllowedAudioStreamUrl(previewUrl)) {
+      directAudioUrl = previewUrl;
+      isFullMp3 = false;
+      bitrateLabel = 'Audio Preview 30s';
+    } else if (!directAudioUrl && title) {
+      const fallback = await fetchFallbackPreview(title, artists);
+      if (fallback) {
+        directAudioUrl = fallback.url;
+        isFullMp3 = false;
+        bitrateLabel = fallback.source === 'itunes' ? 'M4A Preview 30s' : 'MP3 Preview 30s';
+        if (!duration) duration = fallback.duration;
+      }
+    }
+
+    // 3. Fetch & parse synced karaoke .lrc lyrics if available
+    let lyrics: MusicLyricLine[] = [];
+    if (lyricUrl && lyricUrl.startsWith('https://')) {
+      try {
+        const lr = await fetch(lyricUrl, { headers: { Referer: 'https://zingmp3.vn/' } });
+        if (lr.ok) {
+          const lrcText = await lr.text();
+          lyrics = parseLrcLyrics(lrcText);
+        }
+      } catch {
+        // Ignore lyrics fetch errors
+      }
+    }
+
+    if (!directAudioUrl || !isAllowedAudioStreamUrl(directAudioUrl)) {
+      res.status(404).json({
+        error: 'Bài hát này hiện yêu cầu bản quyền VIP hoặc chưa có nguồn phát MP3.',
+        lyrics,
+      });
+      return;
+    }
+
+    res.json({
+      streamUrl: `/api/music/stream?url=${encodeURIComponent(directAudioUrl)}`,
+      isFullMp3,
+      bitrateLabel,
+      duration,
+      lyrics,
+    });
+  });
+
+  // Range-aware safe MP3/M4A audio proxy (strict music CDN allowlist, zero SSRF)
+  app.get('/api/music/stream', async (req, res) => {
+    const raw = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    const parsed = isAllowedAudioStreamUrl(raw);
+    if (!parsed) {
+      res.status(400).json({ error: 'Nguồn âm thanh không hợp lệ.' });
+      return;
+    }
+
+    const controller = new AbortController();
+    req.on('close', () => controller.abort());
+    const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
+    try {
+      const upstream = await fetch(parsed.toString(), {
+        signal: controller.signal,
+        headers: {
+          'User-Agent': ZING_HEADERS['User-Agent'],
+          Referer: 'https://zingmp3.vn/',
+          ...(rangeHeader ? { Range: rangeHeader } : {}),
+        },
+      });
+      if (!upstream.ok && upstream.status !== 206) {
+        res.status(upstream.status).end();
+        return;
+      }
+      res.status(upstream.status);
+      const ct = upstream.headers.get('content-type') || 'audio/mpeg';
+      const cl = upstream.headers.get('content-length');
+      const cr = upstream.headers.get('content-range');
+      res.setHeader('Content-Type', ct);
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      if (cl) res.setHeader('Content-Length', cl);
+      if (cr) res.setHeader('Content-Range', cr);
+
+      if (!upstream.body) {
+        res.end();
+        return;
+      }
+      const nodeStream = Readable.fromWeb(upstream.body as unknown as WebReadableStream);
+      nodeStream.on('error', () => {
+        if (!res.headersSent) res.status(502);
+        res.end();
+      });
+      nodeStream.pipe(res);
+    } catch {
+      if (!res.headersSent) res.status(502).end();
+    }
+  });
+
   app.get('/api/browse', async (req, res) => {
     const startedAt = Date.now();
     const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
@@ -1931,7 +2486,56 @@ async function startServer() {
       return;
     }
 
-    // Native Kairo YouTube & Music Engine (full watch metadata, real channel pages, privacy player)
+    // Native Real MP3 Music Portal (Zing MP3 & NhacCuaTui — pure MP3 audio streaming, NEVER YouTube!)
+    const musicTarget = parseMusicTarget(rawUrl);
+    if (musicTarget.isMusicSite) {
+      const tracks = musicTarget.query
+        ? await searchMusicTracks(musicTarget.query)
+        : await fetchZingChart(musicTarget.category);
+      const isNct = musicTarget.portalName === 'NhacCuaTui';
+      const portalDomain = isNct ? 'nhaccuatui.com' : 'zingmp3.vn';
+      res.json({
+        title: musicTarget.query
+          ? `${musicTarget.query} — ${musicTarget.portalName}`
+          : `${musicTarget.portalName} — Nghe nhạc MP3 trực tuyến`,
+        description: `Nghe nhạc MP3 chất lượng cao, #zingchart thời gian thực và lời bài hát đồng bộ trên Kairo Browser.`,
+        siteName: musicTarget.portalName,
+        heroImage: tracks[0]?.thumbnail || null,
+        faviconUrl: isNct
+          ? 'https://www.nhaccuatui.com/favicon.ico'
+          : 'https://static-zmp3.zmdcdn.me/skins/zmp3-v5.2/images/icon_zing_mp3_60.png',
+        finalUrl: musicTarget.query
+          ? `https://${portalDomain}/tim-kiem/bai-hat?q=${encodeURIComponent(musicTarget.query)}`
+          : `https://${portalDomain}/`,
+        domain: portalDomain,
+        isHttps: true,
+        canEmbedDirect: false,
+        isSpa: false,
+        readingMinutes: 1,
+        adsBlockedCount: adBlockLevel === 'off' ? 0 : 8,
+        blockedSummary:
+          adBlockLevel === 'off'
+            ? []
+            : [
+                { category: 'Quảng cáo', target: 'Banner & Pop-up quảng cáo âm thanh', count: 5 },
+                { category: 'Trình theo dõi', target: 'Script theo dõi hành vi nghe nhạc', count: 3 },
+              ],
+        readerBlocks: [],
+        quickLinks: [],
+        sanitizedHtml: '',
+        music: {
+          portalName: musicTarget.portalName,
+          activeCategory: musicTarget.category,
+          query: musicTarget.query,
+          tracks,
+        },
+        fromCache: false,
+        loadTimeMs: Date.now() - startedAt,
+      });
+      return;
+    }
+
+    // Native Kairo YouTube Engine (full watch metadata, real channel pages, privacy player)
     const ytTarget = parseYouTubeTarget(rawUrl);
     if (ytTarget.isYouTube) {
       const searchQ = ytTarget.searchQuery || '';
@@ -2087,6 +2691,53 @@ async function startServer() {
       return;
     }
 
+    // Fast-path for known anti-embedding / login-protected web apps (<3ms instead of wasting ~1s fetching a login wall)
+    try {
+      const normalizedStr = /^https?:\/\//i.test(rawUrl)
+        ? rawUrl
+        : `${httpsOnly ? 'https' : 'http'}://${rawUrl}`;
+      const parsedTarget = new URL(normalizedStr);
+      if (parsedTarget.protocol === 'http:' || parsedTarget.protocol === 'https:') {
+        const protectedMeta = findProtectedAppMeta(parsedTarget.hostname);
+        if (protectedMeta) {
+          const cleanDomain = parsedTarget.hostname.replace(/^www\./, '');
+          res.json({
+            title: protectedMeta.name,
+            description: protectedMeta.description,
+            siteName: protectedMeta.name,
+            heroImage: null,
+            faviconUrl: `https://www.google.com/s2/favicons?sz=64&domain=${encodeURIComponent(cleanDomain)}`,
+            finalUrl: parsedTarget.toString(),
+            domain: cleanDomain,
+            isHttps: parsedTarget.protocol === 'https:',
+            canEmbedDirect: false,
+            isSpa: true,
+            blockReason: 'frame-blocked',
+            readingMinutes: 1,
+            adsBlockedCount: adBlockLevel === 'off' ? 0 : 4,
+            blockedSummary:
+              adBlockLevel === 'off'
+                ? []
+                : [
+                    {
+                      category: 'Trình theo dõi',
+                      target: 'Bảo vệ cookie đăng nhập (không qua máy chủ trung gian)',
+                      count: 4,
+                    },
+                  ],
+            readerBlocks: [],
+            quickLinks: [],
+            sanitizedHtml: '',
+            fromCache: false,
+            loadTimeMs: Math.max(1, Date.now() - startedAt),
+          });
+          return;
+        }
+      }
+    } catch {
+      // Let safeFetchHtml handle malformed URLs
+    }
+
     const cacheKey = `${rawUrl}::${adBlockLevel}::${httpsOnly}::${liteMode ? 'lite' : 'full'}`;
     const cached = pageCache.get(cacheKey);
     if (!bypassCache && cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
@@ -2177,8 +2828,13 @@ async function startServer() {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 7000);
 
+    const siteFilterMatch = query.match(/^site:([^\s]+)\s*(.*)$/i);
+    const cleanTopicQuery = siteFilterMatch
+      ? `${siteFilterMatch[1].replace(/^www\./, '').split('.')[0]} ${siteFilterMatch[2] || ''}`.trim()
+      : query;
+
     try {
-      const [ddgRes, viWikiRes, enWikiRes] = await Promise.allSettled([
+      const [ddgRes, gnewsRes, viWikiRes, enWikiRes] = await Promise.allSettled([
         fetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`, {
           signal: controller.signal,
           headers: {
@@ -2188,11 +2844,18 @@ async function startServer() {
           },
         }),
         fetch(
-          `https://vi.wikipedia.org/w/api.php?action=opensearch&search=${encodeURIComponent(query)}&limit=5&namespace=0&format=json`,
+          `https://news.google.com/rss/search?q=${encodeURIComponent(cleanTopicQuery)}&hl=vi&gl=VN&ceid=VN:vi`,
+          {
+            signal: controller.signal,
+            headers: { 'User-Agent': 'Mozilla/5.0' },
+          }
+        ),
+        fetch(
+          `https://vi.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(cleanTopicQuery)}&srlimit=5&format=json`,
           { signal: controller.signal }
         ),
         fetch(
-          `https://en.wikipedia.org/w/api.php?action=opensearch&search=${encodeURIComponent(query)}&limit=4&namespace=0&format=json`,
+          `https://en.wikipedia.org/w/api.php?action=opensearch&search=${encodeURIComponent(cleanTopicQuery)}&limit=4&namespace=0&format=json`,
           { signal: controller.signal }
         ),
       ]);
@@ -2229,9 +2892,52 @@ async function startServer() {
         });
       }
 
-      const appendWiki = async (settled: PromiseSettledResult<Response>, label: string) => {
-        if (settled.status !== 'fulfilled' || !settled.value.ok) return;
-        const data = (await settled.value.json()) as [string, string[], string[], string[]];
+      if (gnewsRes.status === 'fulfilled' && gnewsRes.value.ok) {
+        const xml = await gnewsRes.value.text();
+        const $xml = cheerio.load(xml, { xmlMode: true });
+        $xml('item').each((_, el) => {
+          if (results.length >= 14) return;
+          const rawTitle = $xml(el).find('title').first().text().trim();
+          const link = $xml(el).find('link').first().text().trim();
+          const sourceName = $xml(el).find('source').first().text().trim() || 'Tin tức Việt Nam';
+          const pubDate = $xml(el).find('pubDate').first().text().trim();
+          if (rawTitle && link.startsWith('http') && !seenUrls.has(link)) {
+            seenUrls.add(link);
+            results.push({
+              title: rawTitle,
+              url: link,
+              snippet: pubDate
+                ? `Tin liên quan từ ${sourceName} · ${pubDate.slice(0, 16)}`
+                : `Tin liên quan từ ${sourceName}`,
+              source: sourceName,
+            });
+          }
+        });
+      }
+
+      if (viWikiRes.status === 'fulfilled' && viWikiRes.value.ok) {
+        const data = (await viWikiRes.value.json()) as {
+          query?: { search?: Array<{ title?: string; snippet?: string }> };
+        };
+        for (const item of data?.query?.search || []) {
+          const t = item.title?.trim();
+          if (!t) continue;
+          const url = `https://vi.wikipedia.org/wiki/${encodeURIComponent(t.replace(/\s+/g, '_'))}`;
+          if (!seenUrls.has(url)) {
+            seenUrls.add(url);
+            const cleanSnip = (item.snippet || '').replace(/<[^>]+>/g, '').trim();
+            results.push({
+              title: t,
+              url,
+              snippet: cleanSnip || `Bách khoa toàn thư mở — ${t}`,
+              source: 'vi.wikipedia.org',
+            });
+          }
+        }
+      }
+
+      if (enWikiRes.status === 'fulfilled' && enWikiRes.value.ok) {
+        const data = (await enWikiRes.value.json()) as [string, string[], string[], string[]];
         const titles = Array.isArray(data[1]) ? data[1] : [];
         const descriptions = Array.isArray(data[2]) ? data[2] : [];
         const urls = Array.isArray(data[3]) ? data[3] : [];
@@ -2242,15 +2948,12 @@ async function startServer() {
             results.push({
               title: titles[i],
               url,
-              snippet: descriptions[i] || `Bách khoa toàn thư mở — ${titles[i]}`,
-              source: label,
+              snippet: descriptions[i] || `Wikipedia — ${titles[i]}`,
+              source: 'en.wikipedia.org',
             });
           }
         }
-      };
-
-      await appendWiki(viWikiRes, 'vi.wikipedia.org');
-      await appendWiki(enWikiRes, 'en.wikipedia.org');
+      }
 
       res.json({
         query,

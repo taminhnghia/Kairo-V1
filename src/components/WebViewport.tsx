@@ -38,7 +38,11 @@ import {
 import { ACCENT_THEMES } from '../lib/browserData';
 import { downloadArticleMarkdown, exportArticleToPdf } from '../lib/exportArticle';
 import { NewTabPage } from './NewTabPage';
+import { ElectronWebView } from './ElectronWebView';
+import { MusicViewport } from './MusicViewport';
+import { ProtectedAppHub } from './ProtectedAppHub';
 import { YouTubeViewport } from './YouTubeViewport';
+import { isElectronDesktop } from '../lib/desktopBridge';
 
 interface WebViewportProps {
   tab: BrowserTab;
@@ -70,6 +74,15 @@ interface WebViewportProps {
   onOpenCustomize: () => void;
   onOpenPasswords: () => void;
   onOpenNotes: () => void;
+  onSyncDesktopTab?: (
+    tabId: string,
+    patch: {
+      url?: string;
+      title?: string;
+      faviconUrl?: string;
+      isLoading?: boolean;
+    }
+  ) => void;
 }
 
 const HIGHLIGHT_CLASSES: Record<HighlightColor, string> = {
@@ -160,6 +173,7 @@ export const WebViewport: React.FC<WebViewportProps> = ({
   onOpenCustomize,
   onOpenPasswords,
   onOpenNotes,
+  onSyncDesktopTab,
 }) => {
   const accent = ACCENT_THEMES[settings.accentColor];
   const [readerTheme, setReaderTheme] = useState<ReaderTheme>('light');
@@ -501,7 +515,17 @@ export const WebViewport: React.FC<WebViewportProps> = ({
     );
   }
 
-  // 6. Native Kairo YouTube Cinema & Music Hub (YouTube Watch, Channels, Search & Zing MP3)
+  // 6a. Native Real MP3 Music Portal (Zing MP3 & NhacCuaTui — pure MP3 audio streaming, NEVER YouTube)
+  if (tab.pageContent?.music) {
+    return (
+      <MusicViewport
+        key={`${tab.id}-music-${tab.pageContent.music.portalName}-${tab.pageContent.music.activeCategory}-${tab.pageContent.music.query}`}
+        data={tab.pageContent.music}
+      />
+    );
+  }
+
+  // 6b. Native Kairo YouTube Cinema (YouTube Watch, Channels & Search)
   if (tab.pageContent?.youtube) {
     return (
       <YouTubeViewport
@@ -510,6 +534,30 @@ export const WebViewport: React.FC<WebViewportProps> = ({
         siteName={tab.pageContent.siteName}
         onNavigateUrl={(url) => onNavigate(tab.id, url)}
         onOpenPip={onOpenPip}
+      />
+    );
+  }
+
+  // 6c. Native Electron Desktop Chromium <webview> (100% real browser rendering for Facebook, Shopee, Gmail, etc.)
+  if (
+    isElectronDesktop() &&
+    tab.renderMode === 'live' &&
+    /^https?:\/\//i.test(tab.url) &&
+    !tab.pageContent?.music &&
+    !tab.pageContent?.youtube
+  ) {
+    return (
+      <ElectronWebView
+        key={`desktop-wv-${tab.id}`}
+        tabId={tab.id}
+        url={tab.url}
+        isIncognito={tab.isIncognito}
+        isPrimary={isPrimary}
+        zoomPercent={zoomPercent}
+        darkWeb={darkWeb}
+        findOpen={findOpen}
+        onCloseFind={onCloseFind}
+        onSyncMeta={(id, patch) => onSyncDesktopTab?.(id, patch)}
       />
     );
   }
@@ -654,68 +702,13 @@ export const WebViewport: React.FC<WebViewportProps> = ({
   }
 
   if (isProtectedBlocked && tab.renderMode !== 'reader') {
-    const isBotWall = page.blockReason === 'bot-protection';
     return (
-      <div className="h-full w-full overflow-y-auto bg-slate-50 dark:bg-[#0B1120] flex items-center justify-center p-6">
-        <div className="max-w-lg w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-sm">
-          {page.heroImage && (
-            <img
-              src={page.heroImage}
-              alt={page.title}
-              referrerPolicy="no-referrer"
-              className="w-full h-44 object-cover border-b border-slate-200 dark:border-slate-800"
-            />
-          )}
-          <div className="p-6 space-y-4">
-            <div className="space-y-1.5">
-              <p className="text-xs font-medium text-amber-600 dark:text-amber-400">
-                {page.domain} · {isBotWall ? 'Tường lửa chống truy cập trung gian' : 'Chính sách bảo mật chống nhúng (X-Frame-Options)'}
-              </p>
-              <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
-                {page.title}
-              </h2>
-              {page.description && (
-                <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-                  {page.description}
-                </p>
-              )}
-            </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-              {isBotWall
-                ? 'Trang web này bật tường lửa (Cloudflare/WAF) chặn kết nối từ máy chủ trung gian và yêu cầu mở trực tiếp trên trình duyệt gốc.'
-                : 'Trang web này gửi lệnh X-Frame-Options: DENY / SAMEORIGIN để ngăn trình duyệt web nhúng vào khung bên trong ứng dụng web khác. Nhấn bên dưới để mở trực tiếp đầy đủ tính năng.'}
-            </p>
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <a
-                href={page.finalUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-medium text-white ${accent.bgSolid} ${accent.bgSolidHover}`}
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                Mở {page.domain} trực tiếp
-              </a>
-              <button
-                type="button"
-                onClick={() => onNavigate(tab.id, `site:${page.domain}`)}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700"
-              >
-                <Search className="w-3.5 h-3.5" />
-                Tìm nội dung trên {page.domain}
-              </button>
-              {page.readerBlocks.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => onToggleRenderMode(tab.id, 'reader')}
-                  className="px-4 py-2 rounded-xl text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700"
-                >
-                  Xem chế độ Đọc nhanh
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      </div>
+      <ProtectedAppHub
+        page={page}
+        accentColor={settings.accentColor}
+        onNavigate={(input, preferReader) => onNavigate(tab.id, input, preferReader)}
+        onSwitchReader={() => onToggleRenderMode(tab.id, 'reader')}
+      />
     );
   }
 
