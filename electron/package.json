@@ -21,7 +21,6 @@
     "productName": "Kairo Browser",
     "publish": null,
     "directories": {
-      "buildResources": "build",
       "output": "release"
     },
     "files": [
@@ -33,7 +32,7 @@
       "dist/**/*"
     ],
     "win": {
-      "icon": "build/icon.ico",
+      "icon": "icon.ico",
       "artifactName": "Kairo-Browser-Setup-${version}.exe",
       "target": [
         {
@@ -49,13 +48,13 @@
       "createDesktopShortcut": "always",
       "createStartMenuShortcut": true,
       "shortcutName": "Kairo Browser",
-      "installerIcon": "build/icon.ico",
-      "uninstallerIcon": "build/icon.ico",
-      "installerHeaderIcon": "build/icon.ico",
+      "installerIcon": "icon.ico",
+      "uninstallerIcon": "icon.ico",
+      "installerHeaderIcon": "icon.ico",
       "runAfterFinish": true
     },
     "mac": {
-      "icon": "build/icon.png",
+      "icon": "icon.png",
       "identity": null,
       "artifactName": "Kairo-Browser-${version}-${arch}.dmg",
       "category": "public.app-category.productivity",
@@ -67,7 +66,7 @@
       ]
     },
     "linux": {
-      "icon": "build/icon.png",
+      "icon": "icon.png",
       "artifactName": "Kairo-Browser-${version}.AppImage",
       "target": ["AppImage"],
       "category": "Network"
