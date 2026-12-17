@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, ChevronDown, ChevronUp, LogIn, RefreshCw, Search, X } from 'lucide-react';
 import { getDesktopBridge, type ElectronWebViewElement, type WebViewCommand } from '../lib/desktopBridge';
-import type { AdBlockLevel } from '../types/browser';
+import type { AdBlockLevel, WorkspaceId } from '../types/browser';
 
 interface ElectronWebViewProps {
   tabId: string;
   url: string;
+  workspaceId: WorkspaceId;
   isIncognito: boolean;
   isPrimary: boolean;
   zoomPercent: number;
@@ -235,9 +236,76 @@ const AD_COLLAPSE_SCRIPT = `
 })();
 `;
 
+// Zero-Ad YouTube Auto-Skipper (instantly mutes, fast-forwards 16x & clicks Skip Ad without breaking video playback)
+const YT_AD_SKIP_SCRIPT = `
+(function() {
+  if (!/(^|\\.)youtube\\.com$/i.test(location.hostname)) return;
+  if (window.__kairoYtAdSkipperActive) return;
+  window.__kairoYtAdSkipperActive = true;
+
+  var wasAdPlaying = false;
+  var savedMuted = false;
+  var savedRate = 1;
+
+  function tick() {
+    try {
+      var player = document.getElementById('movie_player');
+      var video = document.querySelector('video.html5-main-video');
+      var isAd = Boolean(
+        player &&
+        (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting'))
+      );
+
+      if (isAd) {
+        if (!wasAdPlaying && video) {
+          savedMuted = Boolean(video.muted);
+          savedRate = video.playbackRate > 0 && video.playbackRate <= 4 ? video.playbackRate : 1;
+          wasAdPlaying = true;
+        }
+        if (video) {
+          video.muted = true;
+          try { video.playbackRate = 16; } catch (e) {}
+          if (isFinite(video.duration) && video.duration > 0.4 && video.currentTime < video.duration - 0.15) {
+            video.currentTime = Math.max(0, video.duration - 0.1);
+          }
+        }
+        var skipBtns = document.querySelectorAll(
+          '.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button-slot button, .ytp-ad-overlay-close-button'
+        );
+        for (var i = 0; i < skipBtns.length; i++) {
+          try { skipBtns[i].click(); } catch (e) {}
+        }
+      } else if (wasAdPlaying) {
+        wasAdPlaying = false;
+        if (video) {
+          video.muted = savedMuted;
+          try { video.playbackRate = savedRate || 1; } catch (e) {}
+        }
+      }
+
+      // Close YouTube ad-blocker enforcement overlay if it appears
+      var enforcement = document.querySelector('ytd-enforcement-message-view-model');
+      if (enforcement) {
+        var dialog = enforcement.closest('tp-yt-paper-dialog');
+        if (dialog) dialog.remove();
+        var backdrop = document.querySelector('tp-yt-iron-overlay-backdrop');
+        if (backdrop) backdrop.remove();
+        if (video && video.paused) {
+          video.play().catch(function() {});
+        }
+      }
+    } catch (e) {}
+  }
+
+  tick();
+  setInterval(tick, 300);
+})();
+`;
+
 export const ElectronWebView: React.FC<ElectronWebViewProps> = ({
   tabId,
   url,
+  workspaceId,
   isIncognito,
   isPrimary,
   zoomPercent,
@@ -297,6 +365,9 @@ export const ElectronWebView: React.FC<ElectronWebViewProps> = ({
           })
           .catch(() => {});
         wv.executeJavaScript(AD_COLLAPSE_SCRIPT, false).catch(() => {});
+        if (/(^|\.)youtube\.com/i.test(currentUrl)) {
+          wv.executeJavaScript(YT_AD_SKIP_SCRIPT, false).catch(() => {});
+        }
       } catch {
         // ignore if webview detached
       }
@@ -626,7 +697,7 @@ export const ElectronWebView: React.FC<ElectronWebViewProps> = ({
                 currentBlockedUrl && /accounts\.google\.com/i.test(currentBlockedUrl)
                   ? currentBlockedUrl
                   : 'https://accounts.google.com/ServiceLogin';
-              const result = await bridge.openGoogleSignIn(targetAuthUrl, isIncognito);
+              const result = await bridge.openGoogleSignIn(targetAuthUrl, isIncognito, workspaceId);
               setGoogleSignInBlocked(false);
               if (result?.signedIn) {
                 webviewRef.current?.reload();
@@ -645,10 +716,10 @@ export const ElectronWebView: React.FC<ElectronWebViewProps> = ({
       {React.createElement('webview', {
         ref: webviewRef,
         src: initialUrlRef.current,
-        partition: isIncognito ? 'kairo-incognito' : 'persist:kairo',
+        partition: isIncognito ? 'kairo-incognito' : `persist:kairo-${workspaceId || 'personal'}`,
         allowpopups: 'true',
         webpreferences: 'nativeWindowOpen=yes',
-        style: { display: 'flex', width: '100%', height: '100%', border: 'none' },
+        className: 'flex w-full h-full border-0',
       })}
     </div>
   );

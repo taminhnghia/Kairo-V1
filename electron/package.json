@@ -12,6 +12,9 @@
     "build:mac": "npm run prepare:dist && electron-builder --mac --publish never",
     "build:linux": "npm run prepare:dist && electron-builder --linux --publish never"
   },
+  "dependencies": {
+    "electron-updater": "^6.3.9"
+  },
   "devDependencies": {
     "electron": "^33.2.1",
     "electron-builder": "^25.1.8"
@@ -19,7 +22,11 @@
   "build": {
     "appId": "com.kairo.browser",
     "productName": "Kairo Browser",
-    "publish": null,
+    "publish": {
+      "provider": "github",
+      "owner": "taminhnghia",
+      "repo": "Kairo-V1"
+    },
     "directories": {
       "output": "release"
     },

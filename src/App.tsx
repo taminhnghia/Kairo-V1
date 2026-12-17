@@ -7,11 +7,13 @@ import {
   Bookmark,
   BookMarked,
   BookOpen,
+  Camera,
   Clock,
   Cloud,
   Columns2,
   Contrast,
   Copy,
+  Download,
   ExternalLink,
   EyeOff,
   FolderArchive,
@@ -24,6 +26,7 @@ import {
   Minus,
   Moon,
   Palette,
+  PanelRight,
   Pin,
   Plus,
   Radio,
@@ -31,6 +34,8 @@ import {
   RotateCcw,
   Search,
   ShieldCheck,
+  Sparkles,
+  Square,
   Star,
   StickyNote,
   Wrench,
@@ -83,7 +88,13 @@ import { KairoLogo } from './components/KairoLogo';
 import { PipPlayerOverlay } from './components/PipPlayerOverlay';
 import { PinLockOverlay } from './components/PinLockOverlay';
 import { InstallAppButton, OfflineIndicator } from './components/InstallAppModal';
+import { DownloadTray } from './components/DownloadTray';
+import { ScreenshotModal } from './components/ScreenshotModal';
+import { QuickTranslateModal } from './components/QuickTranslateModal';
+import { MiniAppSidebar, type MiniAppId } from './components/MiniAppSidebar';
 import {
+  type DesktopDownloadItem,
+  type DesktopUpdateStatus,
   dispatchWebViewCommand,
   getDesktopBridge,
   isElectronDesktop,
@@ -94,6 +105,7 @@ const READ_LATER_LOCAL_KEY = 'kairo_read_later_v1';
 const SITE_RULES_LOCAL_KEY = 'kairo_site_rules_v1';
 const HIGHLIGHTS_LOCAL_KEY = 'kairo_highlights_v1';
 const SESSIONS_LOCAL_KEY = 'kairo_sessions_v1';
+const LAST_SESSION_LOCAL_KEY = 'kairo_last_session_v1';
 
 const TAB_GROUP_STYLES: Record<
   TabGroupColor,
@@ -163,16 +175,96 @@ function createInitialTab(workspaceId: WorkspaceId, isIncognito = false): Browse
   };
 }
 
+interface PersistedTabSnapshot {
+  id: string;
+  workspaceId: WorkspaceId;
+  title: string;
+  url: string;
+  faviconUrl?: string | null;
+  isPinned: boolean;
+  groupId?: string | null;
+}
+
+function loadRestoredSession(): {
+  workspaceId: WorkspaceId;
+  tabs: BrowserTab[];
+  activeTabId: string;
+} {
+  try {
+    const raw = localStorage.getItem(LAST_SESSION_LOCAL_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as {
+        workspaceId?: WorkspaceId;
+        activeTabId?: string;
+        tabs?: PersistedTabSnapshot[];
+      };
+      const validWs: WorkspaceId =
+        parsed.workspaceId === 'work' || parsed.workspaceId === 'research'
+          ? parsed.workspaceId
+          : 'personal';
+      if (Array.isArray(parsed.tabs) && parsed.tabs.length > 0) {
+        const restoredTabs: BrowserTab[] = parsed.tabs
+          .filter(
+            (t) =>
+              t &&
+              typeof t.url === 'string' &&
+              (t.url === 'kairo://newtab' || /^https?:\/\//i.test(t.url))
+          )
+          .slice(0, 20)
+          .map((t) => ({
+            ...createInitialTab(
+              t.workspaceId === 'work' || t.workspaceId === 'research' ? t.workspaceId : 'personal',
+              false
+            ),
+            id: typeof t.id === 'string' && t.id ? t.id : createSafeId('tab'),
+            title: typeof t.title === 'string' && t.title ? t.title : extractDomain(t.url) || 'Tab mới',
+            url: t.url,
+            faviconUrl: t.faviconUrl || null,
+            isPinned: Boolean(t.isPinned),
+            groupId: t.groupId,
+            historyStack: [t.url],
+            historyIndex: 0,
+          }));
+        if (restoredTabs.length > 0) {
+          const matchedActive =
+            restoredTabs.find((t) => t.id === parsed.activeTabId)?.id || restoredTabs[0].id;
+          return { workspaceId: validWs, tabs: restoredTabs, activeTabId: matchedActive };
+        }
+      }
+    }
+  } catch {
+    // ignore corrupt session storage
+  }
+  const initialTab = createInitialTab('personal', false);
+  return { workspaceId: 'personal', tabs: [initialTab], activeTabId: initialTab.id };
+}
+
 export default function App() {
   const cloud = useCloudSync();
   const { settings } = cloud;
   const accent = ACCENT_THEMES[settings.accentColor];
+  const initialSessionRef = useRef<ReturnType<typeof loadRestoredSession> | null>(null);
+  if (!initialSessionRef.current) {
+    initialSessionRef.current = loadRestoredSession();
+  }
 
-  const [workspaceId, setWorkspaceId] = useState<WorkspaceId>('personal');
-  const [tabs, setTabs] = useState<BrowserTab[]>(() => [createInitialTab('personal', false)]);
-  const [activeTabId, setActiveTabId] = useState<string>(() => tabs[0].id);
+  const [workspaceId, setWorkspaceId] = useState<WorkspaceId>(initialSessionRef.current.workspaceId);
+  const [tabs, setTabs] = useState<BrowserTab[]>(initialSessionRef.current.tabs);
+  const [activeTabId, setActiveTabId] = useState<string>(initialSessionRef.current.activeTabId);
   const [splitTabId, setSplitTabId] = useState<string | null>(null);
   const [closedTabs, setClosedTabs] = useState<ClosedTabRecord[]>([]);
+
+  // Desktop & Pro Tools State (Download Manager, Screenshot, Quick Translate, Mini-App Sidebar, Frameless & Auto-Update)
+  const [downloads, setDownloads] = useState<DesktopDownloadItem[]>([]);
+  const [downloadsOpen, setDownloadsOpen] = useState(false);
+  const [screenshotDataUrl, setScreenshotDataUrl] = useState<string | null>(null);
+  const [isCapturing, setIsCapturing] = useState(false);
+  const [quickTranslateText, setQuickTranslateText] = useState<string | null>(null);
+  const [miniAppRailVisible, setMiniAppRailVisible] = useState(true);
+  const [activeMiniApp, setActiveMiniApp] = useState<MiniAppId | null>(null);
+  const [isWindowMaximized, setIsWindowMaximized] = useState(false);
+  const [updateStatus, setUpdateStatus] = useState<DesktopUpdateStatus | null>(null);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
 
   const [addressInput, setAddressInput] = useState('');
   const [omniboxFocused, setOmniboxFocused] = useState(false);
@@ -263,6 +355,33 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem(SESSIONS_LOCAL_KEY, JSON.stringify(sessions));
   }, [sessions]);
+
+  // Automatic Session Persistence: restore open non-incognito tabs next time Kairo opens
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      try {
+        const persistable: PersistedTabSnapshot[] = tabs
+          .filter((t) => !t.isIncognito && (t.url === 'kairo://newtab' || /^https?:\/\//i.test(t.url)))
+          .slice(0, 20)
+          .map((t) => ({
+            id: t.id,
+            workspaceId: t.workspaceId,
+            title: t.title,
+            url: t.url,
+            faviconUrl: t.faviconUrl,
+            isPinned: t.isPinned,
+            groupId: t.groupId,
+          }));
+        localStorage.setItem(
+          LAST_SESSION_LOCAL_KEY,
+          JSON.stringify({ workspaceId, activeTabId, tabs: persistable })
+        );
+      } catch {
+        // ignore quota errors
+      }
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [tabs, activeTabId, workspaceId]);
 
   // Sync theme class (.dark) and battery-saver class on <html>
   useEffect(() => {
@@ -368,7 +487,7 @@ export default function App() {
       if (!rawUrl.startsWith('http://') && !rawUrl.startsWith('https://')) return;
       const desktop = getDesktopBridge();
       if (desktop) {
-        void desktop.preconnect?.(rawUrl);
+        void desktop.preconnect?.(rawUrl, workspaceId);
         return;
       }
       const targetDomain = extractDomain(rawUrl);
@@ -381,7 +500,14 @@ export default function App() {
         liteMode: Boolean(settings.liteMode),
       });
     },
-    [siteRules, settings.adBlockLevel, settings.httpsOnly, settings.antiFingerprint, settings.liteMode]
+    [
+      workspaceId,
+      siteRules,
+      settings.adBlockLevel,
+      settings.httpsOnly,
+      settings.antiFingerprint,
+      settings.liteMode,
+    ]
   );
 
   // Core Fast Navigation Engine (Stale-While-Revalidate instant cache + Lite Mode + Per-Site Rules)
@@ -934,18 +1060,123 @@ export default function App() {
       void navigateTab(nextTab.id, url);
     });
     const unsubAd = desktop.onAdBlocked((payload) => {
-      const delta = typeof (payload as { delta?: number })?.delta === 'number' ? (payload as { delta?: number }).delta! : 1;
+      const delta = typeof payload?.delta === 'number' ? payload.delta : 1;
       setTabs((prev) =>
         prev.map((t) =>
           t.id === activeTabId ? { ...t, adsBlockedCount: (t.adsBlockedCount || 0) + delta } : t
         )
       );
     });
+    const unsubDownload = desktop.onDownloadUpdated?.((item) => {
+      setDownloads((prev) => {
+        const exists = prev.some((d) => d.id === item.id);
+        if (!exists) {
+          setDownloadsOpen(true);
+          return [item, ...prev].slice(0, 30);
+        }
+        return prev.map((d) => (d.id === item.id ? item : d));
+      });
+    });
+    const unsubTranslate = desktop.onQuickTranslate?.((text) => {
+      setQuickTranslateText(text);
+    });
+    const unsubMax = desktop.onWindowMaximized?.((isMax) => {
+      setIsWindowMaximized(isMax);
+    });
+    const unsubUpdate = desktop.onUpdateStatus?.((status) => {
+      setUpdateStatus(status);
+      if (status.status === 'downloaded' || status.status === 'release-available') {
+        setUpdateBannerDismissed(false);
+      }
+    });
+    void desktop.windowControl?.('isMaximized').then((res) => {
+      if (res && typeof res.isMaximized === 'boolean') setIsWindowMaximized(res.isMaximized);
+    });
+
     return () => {
       unsubOpen();
       unsubAd();
+      unsubDownload?.();
+      unsubTranslate?.();
+      unsubMax?.();
+      unsubUpdate?.();
     };
   }, [workspaceId, activeTabId, navigateTab]);
+
+  // Hydrate restored Web-mode active tab if loaded from previous session (Electron loads <webview> automatically)
+  const hydratedInitialRef = useRef(false);
+  useEffect(() => {
+    if (hydratedInitialRef.current) return;
+    hydratedInitialRef.current = true;
+    if (!isElectronDesktop() && /^https?:\/\//i.test(activeTab.url) && !activeTab.pageContent) {
+      void navigateTab(activeTab.id, activeTab.url, { pushHistory: false });
+    }
+  }, [activeTab.id, activeTab.url, activeTab.pageContent, navigateTab]);
+
+  const handleCaptureScreenshot = useCallback(async () => {
+    if (isCapturing) return;
+    setIsCapturing(true);
+    try {
+      const desktop = getDesktopBridge();
+      const rect = mainViewportRef.current?.getBoundingClientRect();
+      if (desktop?.captureScreenshot) {
+        const res = await desktop.captureScreenshot(
+          rect
+            ? {
+                x: Math.round(rect.left),
+                y: Math.round(rect.top),
+                width: Math.round(rect.width),
+                height: Math.round(rect.height),
+              }
+            : undefined
+        );
+        if (res.ok && res.dataUrl) {
+          setScreenshotDataUrl(res.dataUrl);
+        }
+        return;
+      }
+
+      // Clean Web fallback: render an instant visual summary card PNG of the current page
+      const canvas = document.createElement('canvas');
+      canvas.width = 1280;
+      canvas.height = 720;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = '#0B1120';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = '#1E293B';
+        ctx.fillRect(48, 48, canvas.width - 96, canvas.height - 96);
+        ctx.fillStyle = '#38BDF8';
+        ctx.font = 'bold 28px sans-serif';
+        ctx.fillText('Kairo Browser — Quick Snapshot', 92, 128);
+        ctx.fillStyle = '#F8FAFC';
+        ctx.font = 'bold 38px sans-serif';
+        ctx.fillText((activeTab.title || 'Trang hiện tại').slice(0, 56), 92, 210);
+        ctx.fillStyle = '#94A3B8';
+        ctx.font = '22px monospace';
+        ctx.fillText(activeTab.url.slice(0, 84), 92, 268);
+        ctx.fillStyle = '#CBD5E1';
+        ctx.font = '22px sans-serif';
+        ctx.fillText(
+          'Mẹo: Cài Kairo Desktop (.exe / .dmg) để chụp trực tiếp toàn bộ giao diện trang web gốc.',
+          92,
+          360
+        );
+        setScreenshotDataUrl(canvas.toDataURL('image/png'));
+      }
+    } finally {
+      setIsCapturing(false);
+    }
+  }, [isCapturing, activeTab.title, activeTab.url]);
+
+  const handleDownloadAction = useCallback(
+    (action: 'open' | 'show-in-folder' | 'cancel', item: DesktopDownloadItem) => {
+      const desktop = getDesktopBridge();
+      if (!desktop?.downloadAction) return;
+      void desktop.downloadAction({ action, id: item.id, savePath: item.savePath });
+    },
+    []
+  );
 
   const toggleRenderMode = useCallback(
     (tabId: string, mode: RenderMode) => {
@@ -1242,31 +1473,54 @@ export default function App() {
     };
   }, [isDraggingSplit]);
 
-  // Global keyboard shortcuts
+  // Global keyboard shortcuts (including Ctrl+Shift+T & Desktop Ctrl+T / Ctrl+W / Ctrl+L / Ctrl+Shift+S)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      const key = e.key.toLowerCase();
+      const mod = e.ctrlKey || e.metaKey;
+      const isDesktopApp = isElectronDesktop();
+
+      if (mod && key === 'k') {
         e.preventDefault();
         setPaletteOpen((v) => !v);
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
-        if (activeTab.pageContent && !activeTab.pageContent.youtube) {
+      } else if (mod && e.shiftKey && key === 't') {
+        e.preventDefault();
+        reopenClosedTab();
+      } else if (mod && e.shiftKey && key === 's') {
+        e.preventDefault();
+        void handleCaptureScreenshot();
+      } else if (isDesktopApp && mod && !e.shiftKey && key === 't') {
+        e.preventDefault();
+        createNewTab(false);
+      } else if (isDesktopApp && mod && !e.shiftKey && key === 'w') {
+        e.preventDefault();
+        closeTab(activeTab.id);
+      } else if (isDesktopApp && mod && !e.shiftKey && key === 'l') {
+        e.preventDefault();
+        omniboxRef.current?.focus();
+        omniboxRef.current?.select();
+      } else if (mod && key === 'f') {
+        if (isDesktopApp || (activeTab.pageContent && !activeTab.pageContent.youtube)) {
           e.preventDefault();
           setFindOpen(true);
         }
-      } else if (e.altKey && e.key.toLowerCase() === 'l') {
+      } else if (e.altKey && key === 'l') {
         e.preventDefault();
         handleTriggerLock();
-      } else if (e.altKey && e.key.toLowerCase() === 't' && !e.shiftKey) {
+      } else if (e.altKey && key === 't' && !e.shiftKey) {
         e.preventDefault();
         createNewTab(false);
-      } else if (e.altKey && e.shiftKey && e.key.toLowerCase() === 't') {
+      } else if (e.altKey && e.shiftKey && key === 't') {
         e.preventDefault();
         reopenClosedTab();
-      } else if (e.altKey && e.shiftKey && e.key.toLowerCase() === 'n') {
+      } else if (e.altKey && e.shiftKey && key === 'n') {
         e.preventDefault();
         createNewTab(true);
       } else if (e.key === 'Escape') {
-        if (findOpen) setFindOpen(false);
+        if (quickTranslateText) setQuickTranslateText(null);
+        else if (screenshotDataUrl) setScreenshotDataUrl(null);
+        else if (downloadsOpen) setDownloadsOpen(false);
+        else if (findOpen) setFindOpen(false);
         else if (paletteOpen) setPaletteOpen(false);
         else if (focusMode) setFocusMode(false);
         else if (tabContextMenu) setTabContextMenu(null);
@@ -1276,12 +1530,18 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     createNewTab,
+    closeTab,
     reopenClosedTab,
     handleTriggerLock,
+    handleCaptureScreenshot,
     paletteOpen,
     focusMode,
     findOpen,
+    downloadsOpen,
+    screenshotDataUrl,
+    quickTranslateText,
     tabContextMenu,
+    activeTab.id,
     activeTab.pageContent,
   ]);
 
@@ -1465,14 +1725,22 @@ export default function App() {
   }, [workspaceTabs]);
 
   const activePage = activeTab.pageContent;
+  const desktopBridge = getDesktopBridge();
+  const isDesktopApp = Boolean(desktopBridge);
+  const isMacDesktop = desktopBridge?.platform === 'darwin';
+  const activeDownloadCount = downloads.filter((d) => d.state === 'progressing').length;
 
   return (
     <div className="h-screen w-screen overflow-hidden flex flex-col bg-slate-50 dark:bg-[#0B1120] select-none">
-      {/* 1. SLEEK HORIZONTAL TAB BAR (hidden in Focus Mode or Vertical layout) */}
+      {/* 1. SLEEK FRAMELESS HORIZONTAL TAB BAR (hidden in Focus Mode or Vertical layout) */}
       {!focusMode && settings.tabLayout === 'horizontal' && (
-        <header className={`h-10 px-2.5 flex items-center gap-2 border-b ${chromeTopClass}`}>
-          {/* Kairo Brand & Workspace Switcher */}
-          <div className="flex items-center gap-2 shrink-0 pr-2 border-r border-slate-300/60 dark:border-slate-800">
+        <header
+          className={`h-10 ${isMacDesktop ? 'pl-20 pr-2.5' : isDesktopApp ? 'pl-2.5 pr-0' : 'px-2.5'} flex items-center gap-2 border-b ${
+            isDesktopApp ? 'app-drag' : ''
+          } ${chromeTopClass}`}
+        >
+          {/* Kairo Brand & Multi-Account Workspace Switcher */}
+          <div className="flex items-center gap-2 shrink-0 pr-2 border-r border-slate-300/60 dark:border-slate-800 app-no-drag">
             <div className="flex items-center gap-1.5 pl-0.5">
               <KairoLogo className="w-5 h-5" />
               <span className="font-display text-xs font-bold tracking-tight whitespace-nowrap">
@@ -1480,12 +1748,16 @@ export default function App() {
               </span>
             </div>
 
-            <div className="hidden md:flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-200/75 dark:bg-slate-900">
+            <div
+              title="Mỗi không gian tách riêng cookie & tài khoản đăng nhập (Multi-Account Container)"
+              className="hidden md:flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-200/75 dark:bg-slate-900"
+            >
               {WORKSPACES.map((ws) => (
                 <button
                   key={ws.id}
                   type="button"
                   onClick={() => switchWorkspace(ws.id)}
+                  title={`${ws.label} — Tách riêng cookie & tài khoản đăng nhập`}
                   className={`px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap ${
                     workspaceId === ws.id
                       ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-2xs'
@@ -1557,7 +1829,7 @@ export default function App() {
                             ? `${tab.title} — ${tab.pageContent.domain} (${tab.pageContent.loadTimeMs}ms · Chặn ${tab.adsBlockedCount} mục · Chuột phải để gom nhóm / tùy chọn)`
                             : `${tab.title} (Chuột phải để gom nhóm / tùy chọn)`
                         }
-                        className={`group h-8.5 px-2.5 rounded-t-xl flex items-center gap-2 text-xs cursor-pointer transition-colors shrink-0 ${
+                        className={`group app-no-drag h-8.5 px-2.5 rounded-t-xl flex items-center gap-2 text-xs cursor-pointer transition-colors shrink-0 ${
                           tab.isPinned ? 'max-w-[125px]' : 'min-w-[135px] max-w-[220px]'
                         } ${groupStyle ? groupStyle.border : ''} ${
                           isActive
@@ -1621,8 +1893,8 @@ export default function App() {
             <button
               type="button"
               onClick={() => createNewTab(false)}
-              title="Mở tab mới (Alt+T)"
-              className="p-1.5 mb-0.5 rounded-lg text-slate-600 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors shrink-0"
+              title="Mở tab mới (Ctrl+T / Alt+T)"
+              className="app-no-drag p-1.5 mb-0.5 rounded-lg text-slate-600 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors shrink-0"
             >
               <Plus className="w-4 h-4" />
             </button>
@@ -1632,7 +1904,7 @@ export default function App() {
                 type="button"
                 onClick={autoGroupTabsByDomain}
                 title="Tự động gom các tab theo tên miền"
-                className="p-1.5 mb-0.5 rounded-lg text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors shrink-0"
+                className="app-no-drag p-1.5 mb-0.5 rounded-lg text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors shrink-0"
               >
                 <FolderKanban className="w-3.5 h-3.5" />
               </button>
@@ -1642,16 +1914,16 @@ export default function App() {
               <button
                 type="button"
                 onClick={reopenClosedTab}
-                title={`Mở lại tab vừa đóng: ${closedTabs[0].title} (Alt+Shift+T)`}
-                className="p-1.5 mb-0.5 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors shrink-0"
+                title={`Mở lại tab vừa đóng: ${closedTabs[0].title} (Ctrl+Shift+T)`}
+                className="app-no-drag p-1.5 mb-0.5 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors shrink-0"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
 
-          {/* Right Incognito Controls */}
-          <div className="flex items-center gap-1.5 shrink-0">
+          {/* Right Incognito & Native Frameless Window Controls */}
+          <div className="flex items-center gap-1.5 shrink-0 app-no-drag h-full">
             {incognitoCount > 0 && (
               <button
                 type="button"
@@ -1674,6 +1946,35 @@ export default function App() {
               <EyeOff className="w-3.5 h-3.5" />
               <span className="hidden md:inline">Ẩn danh</span>
             </button>
+
+            {isDesktopApp && !isMacDesktop && (
+              <div className="flex items-center h-full ml-1 border-l border-slate-300/60 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => void desktopBridge?.windowControl?.('minimize')}
+                  title="Thu nhỏ"
+                  className="h-full w-11 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-800 transition-colors"
+                >
+                  <Minus className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void desktopBridge?.windowControl?.('maximize')}
+                  title={isWindowMaximized ? 'Khôi phục cửa sổ' : 'Phóng to'}
+                  className="h-full w-11 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-800 transition-colors"
+                >
+                  <Square className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void desktopBridge?.windowControl?.('close')}
+                  title="Đóng Kairo Browser"
+                  className="h-full w-11 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-rose-600 hover:text-white transition-colors"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
           </div>
         </header>
       )}
@@ -1970,6 +2271,51 @@ export default function App() {
 
             <button
               type="button"
+              onClick={() => void handleCaptureScreenshot()}
+              disabled={isCapturing}
+              title="Chụp ảnh màn hình nhanh (Ctrl+Shift+S)"
+              className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors"
+            >
+              <Camera className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setDownloadsOpen((v) => !v)}
+              title="Trình quản lý Tải xuống"
+              className={`relative p-1.5 rounded-lg transition-colors ${
+                downloadsOpen || activeDownloadCount > 0
+                  ? accent.softBg
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Download className={`w-4 h-4 ${activeDownloadCount > 0 ? 'animate-bounce' : ''}`} />
+              {downloads.length > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 min-w-3.5 h-3.5 px-1 rounded-full bg-sky-600 text-white text-[9px] font-bold flex items-center justify-center tabular-nums">
+                  {activeDownloadCount > 0 ? activeDownloadCount : downloads.length}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setMiniAppRailVisible((v) => !v)}
+              title={
+                miniAppRailVisible
+                  ? 'Ẩn thanh Mini-App bên phải (Zalo, Messenger, ChatGPT)'
+                  : 'Hiện thanh Mini-App bên phải (Zalo, Messenger, ChatGPT)'
+              }
+              className={`p-1.5 rounded-lg transition-colors hidden sm:inline-flex ${
+                miniAppRailVisible
+                  ? accent.softBg
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <PanelRight className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
               onClick={() => setFocusMode(true)}
               title="Chế độ Tập trung toàn màn hình (ESC để thoát)"
               className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors hidden lg:inline-flex"
@@ -2185,6 +2531,39 @@ export default function App() {
           ))}
         </div>
       )}
+
+      {/* 3b. NON-INTRUSIVE NATIVE ENGINE AUTO-UPDATE BANNER */}
+      {!focusMode &&
+        !updateBannerDismissed &&
+        updateStatus &&
+        (updateStatus.status === 'downloaded' || updateStatus.status === 'release-available') && (
+          <div className="px-4 py-1.5 bg-sky-600 text-white text-xs flex items-center justify-between gap-3 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <Sparkles className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate font-medium">
+                {updateStatus.status === 'downloaded'
+                  ? `Phiên bản Kairo Desktop ${updateStatus.version || 'mới'} đã sẵn sàng cài đặt!`
+                  : `Có bản cập nhật Kairo Desktop ${updateStatus.version || 'mới'} trên GitHub.`}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void desktopBridge?.installUpdate?.()}
+                className="px-2.5 py-1 rounded-lg bg-white text-sky-700 font-semibold hover:bg-sky-50 transition-colors"
+              >
+                {updateStatus.status === 'downloaded' ? 'Khởi động lại & Cập nhật' : 'Tải bản mới'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setUpdateBannerDismissed(true)}
+                className="p-1 rounded hover:bg-white/15"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
 
       {/* 4. MAIN WORKSPACE AREA */}
       <div className="relative flex-1 flex min-h-0 overflow-hidden">
@@ -2576,6 +2955,21 @@ export default function App() {
             onToggleTabSleep={toggleTabSleep}
           />
         )}
+
+        {/* Right-Edge Mini-App Quick Sidebar (Zalo Web, Messenger, ChatGPT, Quick Translate, Notes) */}
+        <MiniAppSidebar
+          visible={!focusMode && miniAppRailVisible}
+          activeApp={activeMiniApp}
+          workspaceId={workspaceId}
+          onSelectApp={setActiveMiniApp}
+          onOpenNotes={() => setSidePanel(sidePanel === 'notes' ? null : 'notes')}
+          onOpenInTab={(url) => {
+            const nextTab = createInitialTab(workspaceId, false);
+            setTabs((prev) => [...prev, nextTab]);
+            setActiveTabId(nextTab.id);
+            void navigateTab(nextTab.id, url);
+          }}
+        />
       </div>
 
       {/* Right-Click Smart Tab Context Menu (with Color Tab Group Picker) */}
@@ -2717,6 +3111,34 @@ export default function App() {
         onOpenPanel={setSidePanel}
         onNavigateActive={(input) => void navigateTab(activeTab.id, input)}
       />
+      {/* Floating Download Manager Tray */}
+      <DownloadTray
+        open={downloadsOpen}
+        downloads={downloads}
+        onClose={() => setDownloadsOpen(false)}
+        onAction={handleDownloadAction}
+        onClearCompleted={() =>
+          setDownloads((prev) => prev.filter((d) => d.state === 'progressing' || d.state === 'paused'))
+        }
+      />
+
+      {/* Quick Screenshot Capture Preview Modal */}
+      <ScreenshotModal
+        dataUrl={screenshotDataUrl}
+        pageTitle={activeTab.title}
+        pageUrl={activeTab.url}
+        onClose={() => setScreenshotDataUrl(null)}
+        onSaveToNote={saveSelectionToNote}
+      />
+
+      {/* Right-Click Quick Translate Modal */}
+      <QuickTranslateModal
+        sourceText={quickTranslateText}
+        pageUrl={activeTab.url}
+        onClose={() => setQuickTranslateText(null)}
+        onSaveToNote={saveSelectionToNote}
+      />
+
       <OfflineIndicator />
     </div>
   );

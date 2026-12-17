@@ -1,16 +1,32 @@
-const { app, BrowserWindow, ipcMain, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeImage, session, shell } = require('electron');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
 const https = require('node:https');
 const path = require('node:path');
 
+let autoUpdater = null;
+try {
+  ({ autoUpdater } = require('electron-updater'));
+} catch {
+  autoUpdater = null;
+}
+
 const KAIRO_PORT = Number(process.env.KAIRO_PORT || 3000);
 const KAIRO_DEV_URL = process.env.KAIRO_URL || `http://127.0.0.1:${KAIRO_PORT}`;
 // Live OTA UI hosted on Vercel (auto-deploys on every GitHub push -> zero reinstall needed!)
 const KAIRO_LIVE_URL = (process.env.KAIRO_LIVE_URL || 'https://kairo-v1.vercel.app').replace(/\/+$/, '');
+const GITHUB_RELEASES_API = 'https://api.github.com/repos/taminhnghia/Kairo-V1/releases/latest';
 const KAIRO_OFFLINE_PORT = 45921;
 const ROOT_DIR = path.resolve(__dirname, '..');
+
+// Multi-Account Workspace Cookie Containers (isolated cookies, logins & localStorage per workspace)
+const WORKSPACE_PARTITIONS = [
+  'persist:kairo',
+  'persist:kairo-personal',
+  'persist:kairo-work',
+  'persist:kairo-research',
+];
 
 if (process.platform === 'win32') {
   app.setAppUserModelId('com.kairo.browser');
@@ -59,6 +75,10 @@ const AUTH_BYPASS_HOSTS = new Set([
   'facebook.com',
   'fbcdn.net',
   'fbsbx.com',
+  'messenger.com',
+  'zalo.me',
+  'chat.zalo.me',
+  'id.zalo.me',
   'appleid.apple.com',
   'login.microsoftonline.com',
   'login.live.com',
@@ -176,18 +196,37 @@ let currentAdBlockLevel = 'standard';
 let sessionBlockedCount = 0;
 let pendingBlockedDelta = 0;
 let adFlushTimer = null;
+let updateDownloadedReady = false;
+let latestReleaseFallbackUrl = null;
+
+// Active Chromium DownloadItems keyed by download ID
+const activeDownloads = new Map();
+// Session -> Partition name map so popups preserve their exact workspace cookie container
+const sessionPartitionMap = new WeakMap();
+
+function sendToMain(channel, payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(channel, payload);
+  }
+}
 
 function flushBlockedCounter() {
   adFlushTimer = null;
   if (pendingBlockedDelta <= 0) return;
   const delta = pendingBlockedDelta;
   pendingBlockedDelta = 0;
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('kairo:ad-blocked', {
-      count: sessionBlockedCount,
-      delta,
-    });
-  }
+  sendToMain('kairo:ad-blocked', {
+    count: sessionBlockedCount,
+    delta,
+  });
+}
+
+function resolveWorkspacePartition(workspaceId, isIncognito) {
+  if (isIncognito) return 'kairo-incognito';
+  if (workspaceId === 'work') return 'persist:kairo-work';
+  if (workspaceId === 'research') return 'persist:kairo-research';
+  if (workspaceId === 'personal') return 'persist:kairo-personal';
+  return 'persist:kairo-personal';
 }
 
 function hostMatchesSet(host, set) {
@@ -218,7 +257,7 @@ function isUrlBlockedByAdShield(urlString, referrer) {
   try {
     const host = extractHostFast(urlString);
     if (!host || host === '127.0.0.1' || host === 'localhost') return false;
-    // Never block security/BotGuard/reCAPTCHA scripts during Google / YouTube authentication
+    // Never block security/BotGuard/reCAPTCHA scripts during Google / YouTube / ChatGPT / Facebook auth
     if (hostMatchesSet(host, AUTH_BYPASS_HOSTS)) return false;
     if (referrer) {
       const refHost = extractHostFast(referrer);
@@ -239,8 +278,49 @@ function isUrlBlockedByAdShield(urlString, referrer) {
   }
 }
 
-function configureSession(ses) {
+function attachDownloadManager(ses) {
+  if (ses.__kairoDownloadsAttached) return;
+  ses.__kairoDownloadsAttached = true;
+
+  ses.on('will-download', (_event, item) => {
+    const id = `dl-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const startTimeMs = Date.now();
+    activeDownloads.set(id, item);
+
+    const buildPayload = (stateOverride) => ({
+      id,
+      filename: item.getFilename(),
+      url: item.getURL(),
+      savePath: item.getSavePath() || '',
+      receivedBytes: item.getReceivedBytes(),
+      totalBytes: item.getTotalBytes(),
+      state: stateOverride || (item.isPaused() ? 'paused' : item.getState()),
+      startTimeMs,
+    });
+
+    sendToMain('kairo:download-updated', buildPayload('progressing'));
+
+    let lastEmit = 0;
+    item.on('updated', (_e, state) => {
+      const now = Date.now();
+      if (now - lastEmit < 220 && state === 'progressing') return;
+      lastEmit = now;
+      sendToMain('kairo:download-updated', buildPayload(state));
+    });
+
+    item.once('done', (_e, state) => {
+      sendToMain('kairo:download-updated', buildPayload(state));
+      activeDownloads.delete(id);
+    });
+  });
+}
+
+function configureSession(ses, partitionName) {
+  if (partitionName) {
+    sessionPartitionMap.set(ses, partitionName);
+  }
   ses.setUserAgent(CHROME_UA);
+  attachDownloadManager(ses);
 
   ses.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (details, callback) => {
     if (details.resourceType === 'mainFrame') {
@@ -352,6 +432,120 @@ function checkRemoteLiveReady(url, timeoutMs = 2400) {
       resolve(false);
     }
   });
+}
+
+function compareSemver(a, b) {
+  const pa = String(a || '0.0.0').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || '0.0.0').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i += 1) {
+    if ((pa[i] || 0) > (pb[i] || 0)) return 1;
+    if ((pa[i] || 0) < (pb[i] || 0)) return -1;
+  }
+  return 0;
+}
+
+function fetchLatestGitHubRelease() {
+  return new Promise((resolve) => {
+    const req = https.get(
+      GITHUB_RELEASES_API,
+      {
+        headers: {
+          'User-Agent': 'Kairo-Browser-Updater',
+          Accept: 'application/vnd.github+json',
+        },
+      },
+      (res) => {
+        if (res.statusCode !== 200) {
+          res.resume();
+          resolve(null);
+          return;
+        }
+        let body = '';
+        res.on('data', (chunk) => {
+          body += chunk;
+        });
+        res.on('end', () => {
+          try {
+            const data = JSON.parse(body);
+            resolve({
+              version: String(data.tag_name || '').replace(/^v/i, ''),
+              releaseUrl: data.html_url || 'https://github.com/taminhnghia/Kairo-V1/releases',
+            });
+          } catch {
+            resolve(null);
+          }
+        });
+      }
+    );
+    req.on('error', () => resolve(null));
+    req.setTimeout(4000, () => {
+      req.destroy();
+      resolve(null);
+    });
+  });
+}
+
+function setupAutoUpdater() {
+  if (!autoUpdater || !app.isPackaged) return;
+  try {
+    autoUpdater.autoDownload = true;
+    autoUpdater.autoInstallOnAppQuit = true;
+
+    autoUpdater.on('update-available', (info) => {
+      sendToMain('kairo:update-status', {
+        status: 'available',
+        version: info?.version || '',
+      });
+    });
+
+    autoUpdater.on('download-progress', (progress) => {
+      sendToMain('kairo:update-status', {
+        status: 'downloading',
+        percent: Math.round(progress?.percent || 0),
+      });
+    });
+
+    autoUpdater.on('update-downloaded', (info) => {
+      updateDownloadedReady = true;
+      sendToMain('kairo:update-status', {
+        status: 'downloaded',
+        version: info?.version || '',
+      });
+    });
+
+    autoUpdater.on('error', () => {
+      // Silent fallback to GitHub release API check when unsigned or no latest.yml exists
+    });
+  } catch {
+    // ignore autoUpdater initialization errors
+  }
+}
+
+async function runUpdateCheck() {
+  const currentVersion = app.getVersion();
+  if (autoUpdater && app.isPackaged) {
+    try {
+      const res = await autoUpdater.checkForUpdates();
+      if (res && res.updateInfo && compareSemver(res.updateInfo.version, currentVersion) > 0) {
+        return { ok: true, status: 'available', version: res.updateInfo.version };
+      }
+    } catch {
+      // fall through to GitHub Releases API check
+    }
+  }
+
+  const latest = await fetchLatestGitHubRelease();
+  if (latest && latest.version && compareSemver(latest.version, currentVersion) > 0) {
+    latestReleaseFallbackUrl = latest.releaseUrl;
+    sendToMain('kairo:update-status', {
+      status: 'release-available',
+      version: latest.version,
+      releaseUrl: latest.releaseUrl,
+    });
+    return { ok: true, status: 'release-available', version: latest.version, releaseUrl: latest.releaseUrl };
+  }
+
+  return { ok: true, status: 'up-to-date', version: currentVersion };
 }
 
 // Fast in-memory cached static server for offline packaged fallback (fixed port keeps localStorage persistent!)
@@ -499,6 +693,8 @@ function createMainWindow(startUrl) {
   const pngIconPath = path.join(__dirname, 'icon.png');
   const iconPath =
     process.platform === 'win32' && fs.existsSync(winIconPath) ? winIconPath : pngIconPath;
+
+  const isMac = process.platform === 'darwin';
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 900,
@@ -508,6 +704,10 @@ function createMainWindow(startUrl) {
     title: 'Kairo Browser',
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
     backgroundColor: '#0B1120',
+    // Frameless Chrome/Arc-style unified titlebar!
+    frame: isMac,
+    titleBarStyle: isMac ? 'hiddenInset' : 'hidden',
+    trafficLightPosition: isMac ? { x: 14, y: 12 } : undefined,
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -524,12 +724,15 @@ function createMainWindow(startUrl) {
     }
   });
 
+  mainWindow.on('maximize', () => sendToMain('kairo:window-maximized', true));
+  mainWindow.on('unmaximize', () => sendToMain('kairo:window-maximized', false));
+
   // Keep the privileged host window locked strictly to Kairo's own UI origin
   mainWindow.webContents.on('will-navigate', (event, navUrl) => {
     if (!isAllowedHostShellUrl(navUrl)) {
       event.preventDefault();
-      if (/^https?:\/\//i.test(navUrl) && mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('kairo:open-tab', navUrl);
+      if (/^https?:\/\//i.test(navUrl)) {
+        sendToMain('kairo:open-tab', navUrl);
       }
     }
   });
@@ -563,7 +766,7 @@ function createMainWindow(startUrl) {
 
 function isOAuthOrPopupUrl(rawUrl) {
   if (!rawUrl || rawUrl === 'about:blank') return true;
-  return /accounts\.google\.com|accounts\.youtube\.com|auth\.openai\.com|auth0\.openai\.com|chatgpt\.com\/api\/auth|openai\.com\/auth|appleid\.apple\.com|facebook\.com\/.*(oauth|login|dialog|sharer)|login\.microsoftonline\.com|login\.live\.com|github\.com\/login|\/oauth|\/gsi\/|signin|authorize/i.test(
+  return /accounts\.google\.com|accounts\.youtube\.com|auth\.openai\.com|auth0\.openai\.com|chatgpt\.com\/api\/auth|openai\.com\/auth|appleid\.apple\.com|facebook\.com\/.*(oauth|login|dialog|sharer)|id\.zalo\.me|login\.microsoftonline\.com|login\.live\.com|github\.com\/login|\/oauth|\/gsi\/|signin|authorize/i.test(
     rawUrl
   );
 }
@@ -576,14 +779,18 @@ app.on('web-contents-created', (_event, contents) => {
   }
 
   if (type === 'webview') {
-    const isIncog = contents.session === session.fromPartition('kairo-incognito');
-    const partition = isIncog ? 'kairo-incognito' : 'persist:kairo';
+    const partition =
+      sessionPartitionMap.get(contents.session) ||
+      (contents.session === session.fromPartition('kairo-incognito')
+        ? 'kairo-incognito'
+        : 'persist:kairo-personal');
 
     contents.setWindowOpenHandler(({ url, disposition }) => {
-      // Allow OAuth popups (including about:blank -> Google/OpenAI/Facebook GSI popups) preserving window.opener!
+      // Allow OAuth popups (including about:blank -> Google/OpenAI/Facebook/Zalo popups) preserving window.opener!
       if (
         (url === 'about:blank' && disposition === 'new-window') ||
-        (isOAuthOrPopupUrl(url) && (disposition === 'new-window' || disposition === 'foreground-tab' || disposition === 'default'))
+        (isOAuthOrPopupUrl(url) &&
+          (disposition === 'new-window' || disposition === 'foreground-tab' || disposition === 'default'))
       ) {
         return {
           action: 'allow',
@@ -605,10 +812,104 @@ app.on('web-contents-created', (_event, contents) => {
         return { action: 'deny' };
       }
 
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('kairo:open-tab', url);
-      }
+      sendToMain('kairo:open-tab', url);
       return { action: 'deny' };
+    });
+
+    // Native Browser Right-Click Context Menu for every <webview>
+    contents.on('context-menu', (_e, params) => {
+      const template = [];
+      const selected = (params.selectionText || '').trim();
+
+      if (params.linkURL && /^https?:\/\//i.test(params.linkURL)) {
+        template.push(
+          {
+            label: 'Mở liên kết trong tab mới',
+            click: () => sendToMain('kairo:open-tab', params.linkURL),
+          },
+          {
+            label: 'Sao chép địa chỉ liên kết',
+            click: () => clipboard.writeText(params.linkURL),
+          },
+          { type: 'separator' }
+        );
+      }
+
+      if (params.mediaType === 'image' && params.srcURL) {
+        template.push(
+          {
+            label: 'Sao chép hình ảnh',
+            click: () => contents.copyImageAt(params.x, params.y),
+          },
+          {
+            label: 'Sao chép địa chỉ ảnh',
+            click: () => clipboard.writeText(params.srcURL),
+          },
+          {
+            label: 'Lưu ảnh về máy...',
+            click: () => contents.downloadURL(params.srcURL),
+          },
+          { type: 'separator' }
+        );
+      }
+
+      if (params.isEditable) {
+        template.push(
+          { label: 'Cắt', role: 'cut', enabled: params.editFlags.canCut },
+          { label: 'Sao chép', role: 'copy', enabled: params.editFlags.canCopy },
+          { label: 'Dán', role: 'paste', enabled: params.editFlags.canPaste },
+          { label: 'Chọn tất cả', role: 'selectAll' },
+          { type: 'separator' }
+        );
+      } else if (selected) {
+        const preview = selected.length > 32 ? `${selected.slice(0, 32)}…` : selected;
+        template.push(
+          {
+            label: 'Sao chép',
+            click: () => clipboard.writeText(selected),
+          },
+          {
+            label: `Tìm Google “${preview}”`,
+            click: () =>
+              sendToMain(
+                'kairo:open-tab',
+                `https://www.google.com/search?q=${encodeURIComponent(selected)}`
+              ),
+          },
+          {
+            label: `Dịch nhanh “${preview}” (Việt ⇄ Anh)`,
+            click: () => sendToMain('kairo:quick-translate', selected),
+          },
+          { type: 'separator' }
+        );
+      }
+
+      template.push(
+        {
+          label: 'Quay lại',
+          enabled: contents.canGoBack(),
+          click: () => contents.goBack(),
+        },
+        {
+          label: 'Tiến tới',
+          enabled: contents.canGoForward(),
+          click: () => contents.goForward(),
+        },
+        {
+          label: 'Tải lại trang',
+          click: () => contents.reload(),
+        },
+        { type: 'separator' },
+        {
+          label: 'Kiểm tra phần tử (Inspect)',
+          click: () => contents.inspectElement(params.x, params.y),
+        }
+      );
+
+      const menu = Menu.buildFromTemplate(template);
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        menu.popup({ window: mainWindow });
+      }
     });
   }
 });
@@ -617,19 +918,37 @@ app.on('web-contents-created', (_event, contents) => {
 ipcMain.handle('kairo:get-info', () => ({
   isDesktop: true,
   platform: process.platform,
+  appVersion: app.getVersion(),
   electronVersion: process.versions.electron,
   chromeVersion: process.versions.chrome,
   adBlockLevel: currentAdBlockLevel,
   blockedCount: sessionBlockedCount,
   updateMode: activeUiMode,
   liveUiUrl: KAIRO_LIVE_URL,
+  frameless: true,
 }));
+
+ipcMain.handle('kairo:window-control', (_event, action) => {
+  if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, isMaximized: false };
+  if (action === 'minimize') {
+    mainWindow.minimize();
+  } else if (action === 'maximize') {
+    if (mainWindow.isMaximized()) mainWindow.unmaximize();
+    else mainWindow.maximize();
+  } else if (action === 'close') {
+    mainWindow.close();
+  }
+  return { ok: true, isMaximized: mainWindow.isMaximized() };
+});
 
 ipcMain.handle('kairo:reload-live-ui', async () => {
   try {
     await session.defaultSession.clearCache();
     if (mainWindow && !mainWindow.isDestroyed()) {
-      const target = app.isPackaged && (await checkRemoteLiveReady(KAIRO_LIVE_URL)) ? KAIRO_LIVE_URL : mainWindow.webContents.getURL();
+      const target =
+        app.isPackaged && (await checkRemoteLiveReady(KAIRO_LIVE_URL))
+          ? KAIRO_LIVE_URL
+          : mainWindow.webContents.getURL();
       activeUiMode = target.startsWith(KAIRO_LIVE_URL) ? 'live-ota' : activeUiMode;
       await mainWindow.loadURL(target);
       return { ok: true, mode: activeUiMode };
@@ -648,14 +967,16 @@ ipcMain.handle('kairo:set-adblock', (_event, level) => {
 });
 
 ipcMain.handle('kairo:clear-browsing-data', async () => {
-  const persistSes = session.fromPartition('persist:kairo');
-  const incogSes = session.fromPartition('kairo-incognito');
-  await Promise.all([
-    persistSes.clearCache(),
-    persistSes.clearStorageData({ storages: ['cookies', 'localstorage', 'cachestorage'] }),
-    incogSes.clearCache(),
-    incogSes.clearStorageData(),
-  ]);
+  const sessionsToClear = [
+    ...WORKSPACE_PARTITIONS.map((p) => session.fromPartition(p)),
+    session.fromPartition('kairo-incognito'),
+  ];
+  await Promise.all(
+    sessionsToClear.flatMap((ses) => [
+      ses.clearCache(),
+      ses.clearStorageData({ storages: ['cookies', 'localstorage', 'cachestorage'] }),
+    ])
+  );
   return { ok: true };
 });
 
@@ -667,26 +988,129 @@ ipcMain.handle('kairo:open-external', async (_event, rawUrl) => {
   return { ok: false };
 });
 
-// Turbo Hover Preconnect: warms DNS + TCP + TLS sockets BEFORE the user clicks a link/bookmark!
-ipcMain.handle('kairo:preconnect', (_event, rawUrl) => {
+// Turbo Hover Preconnect: warms DNS + TCP + TLS sockets on the active workspace partition BEFORE click!
+ipcMain.handle('kairo:preconnect', (_event, payload) => {
+  const rawUrl = typeof payload === 'string' ? payload : payload?.url;
+  const workspaceId = typeof payload === 'object' ? payload?.workspaceId : 'personal';
   if (typeof rawUrl !== 'string' || !/^https?:\/\//i.test(rawUrl)) return { ok: false };
   try {
     const origin = new URL(rawUrl).origin;
-    const persistSes = session.fromPartition('persist:kairo');
-    persistSes.preconnect({ url: origin, numSockets: 2 });
+    const ses = session.fromPartition(resolveWorkspacePartition(workspaceId, false));
+    ses.preconnect({ url: origin, numSockets: 2 });
     return { ok: true };
   } catch {
     return { ok: false };
   }
 });
 
-// Clean top-level Chromium BrowserWindow for Google/YouTube Sign-In (shares persist:kairo session cookies!)
+// Download Manager Actions (open file, reveal in Explorer/Finder, cancel)
+ipcMain.handle('kairo:download-action', async (_event, payload) => {
+  const { action, id, savePath } = payload || {};
+  try {
+    if (action === 'cancel' && id && activeDownloads.has(id)) {
+      activeDownloads.get(id).cancel();
+      return { ok: true };
+    }
+    if (action === 'open' && typeof savePath === 'string' && savePath) {
+      const err = await shell.openPath(savePath);
+      return { ok: !err };
+    }
+    if (action === 'show-in-folder' && typeof savePath === 'string' && savePath) {
+      shell.showItemInFolder(savePath);
+      return { ok: true };
+    }
+    return { ok: false };
+  } catch {
+    return { ok: false };
+  }
+});
+
+// Quick Screenshot Capture (supports cropped viewport rect!)
+ipcMain.handle('kairo:capture-screenshot', async (_event, rect) => {
+  if (!mainWindow || mainWindow.isDestroyed()) return { ok: false };
+  try {
+    const captureRect =
+      rect &&
+      typeof rect.width === 'number' &&
+      typeof rect.height === 'number' &&
+      rect.width > 40 &&
+      rect.height > 40
+        ? {
+            x: Math.max(0, Math.round(rect.x || 0)),
+            y: Math.max(0, Math.round(rect.y || 0)),
+            width: Math.round(rect.width),
+            height: Math.round(rect.height),
+          }
+        : undefined;
+    const img = captureRect
+      ? await mainWindow.webContents.capturePage(captureRect)
+      : await mainWindow.webContents.capturePage();
+    const size = img.getSize();
+    return {
+      ok: true,
+      dataUrl: img.toDataURL(),
+      width: size.width,
+      height: size.height,
+    };
+  } catch {
+    return { ok: false };
+  }
+});
+
+ipcMain.handle('kairo:copy-image-dataurl', (_event, dataUrl) => {
+  if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) return { ok: false };
+  try {
+    const img = nativeImage.createFromDataURL(dataUrl);
+    clipboard.writeImage(img);
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  }
+});
+
+ipcMain.handle('kairo:save-image-dataurl', async (_event, payload) => {
+  const { dataUrl, suggestedName } = payload || {};
+  if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) return { ok: false };
+  try {
+    const defaultPath = path.join(
+      app.getPath('pictures'),
+      suggestedName || `kairo-screenshot-${Date.now()}.png`
+    );
+    const result = await dialog.showSaveDialog(mainWindow || undefined, {
+      title: 'Lưu ảnh chụp màn hình',
+      defaultPath,
+      filters: [{ name: 'PNG Image', extensions: ['png'] }],
+    });
+    if (result.canceled || !result.filePath) return { ok: false, canceled: true };
+    const img = nativeImage.createFromDataURL(dataUrl);
+    fs.writeFileSync(result.filePath, img.toPNG());
+    return { ok: true, filePath: result.filePath };
+  } catch {
+    return { ok: false };
+  }
+});
+
+// Auto-Updater IPC handlers
+ipcMain.handle('kairo:check-update', async () => runUpdateCheck());
+ipcMain.handle('kairo:install-update', async () => {
+  if (updateDownloadedReady && autoUpdater) {
+    autoUpdater.quitAndInstall();
+    return { ok: true };
+  }
+  if (latestReleaseFallbackUrl) {
+    await shell.openExternal(latestReleaseFallbackUrl);
+    return { ok: true };
+  }
+  return { ok: false };
+});
+
+// Clean top-level Chromium BrowserWindow for Google/YouTube Sign-In (isolated to active workspace partition!)
 ipcMain.handle('kairo:google-signin', async (_event, payload) => {
   const targetUrl =
     payload && typeof payload.url === 'string' && /^https?:\/\//i.test(payload.url)
       ? payload.url
       : 'https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fwww.youtube.com%2F';
-  const partition = payload && payload.isIncognito ? 'kairo-incognito' : 'persist:kairo';
+  const partition = resolveWorkspacePartition(payload?.workspaceId, Boolean(payload?.isIncognito));
   const ses = session.fromPartition(partition);
   await clearStaleGoogleRejectionCookies(ses);
 
@@ -739,14 +1163,17 @@ ipcMain.handle('kairo:google-signin', async (_event, payload) => {
 });
 
 app.whenReady().then(async () => {
-  const persistSes = session.fromPartition('persist:kairo');
+  configureSession(session.defaultSession, 'default');
+  for (const part of WORKSPACE_PARTITIONS) {
+    const ses = session.fromPartition(part);
+    configureSession(ses, part);
+    await clearStaleGoogleRejectionCookies(ses);
+  }
   const incogSes = session.fromPartition('kairo-incognito');
-  configureSession(session.defaultSession);
-  configureSession(persistSes);
-  configureSession(incogSes);
-  await clearStaleGoogleRejectionCookies(persistSes);
+  configureSession(incogSes, 'kairo-incognito');
 
   // Pre-warm DNS/TCP/TLS connections to default reference portals & Google on launch
+  const personalSes = session.fromPartition('persist:kairo-personal');
   for (const warmOrigin of [
     'https://roarcoffee.vn',
     'https://vinaoffice.asia',
@@ -754,14 +1181,21 @@ app.whenReady().then(async () => {
     'https://www.google.com',
   ]) {
     try {
-      persistSes.preconnect({ url: warmOrigin, numSockets: 2 });
+      personalSes.preconnect({ url: warmOrigin, numSockets: 2 });
     } catch {
       // ignore
     }
   }
 
+  setupAutoUpdater();
   const startUrl = await resolveStartUrl();
   createMainWindow(startUrl);
+
+  if (app.isPackaged) {
+    setTimeout(() => {
+      runUpdateCheck().catch(() => {});
+    }, 6000);
+  }
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {

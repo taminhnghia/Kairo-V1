@@ -398,9 +398,10 @@ export const WebViewport: React.FC<WebViewportProps> = ({
   ) {
     return (
       <ElectronWebView
-        key={`desktop-wv-${tab.id}`}
+        key={`desktop-wv-${tab.id}-${tab.workspaceId}`}
         tabId={tab.id}
         url={tab.url}
+        workspaceId={tab.workspaceId}
         isIncognito={tab.isIncognito}
         isPrimary={isPrimary}
         zoomPercent={zoomPercent}

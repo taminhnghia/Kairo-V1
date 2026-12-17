@@ -1,4 +1,22 @@
-import type { AdBlockLevel } from '../types/browser';
+import type { AdBlockLevel, WorkspaceId } from '../types/browser';
+
+export interface DesktopDownloadItem {
+  id: string;
+  filename: string;
+  url: string;
+  savePath: string;
+  receivedBytes: number;
+  totalBytes: number;
+  state: 'progressing' | 'completed' | 'cancelled' | 'interrupted' | 'paused';
+  startTimeMs: number;
+}
+
+export interface DesktopUpdateStatus {
+  status: 'available' | 'downloading' | 'downloaded' | 'release-available' | 'up-to-date';
+  version?: string;
+  percent?: number;
+  releaseUrl?: string;
+}
 
 export interface KairoDesktopBridge {
   isDesktop: boolean;
@@ -8,21 +26,68 @@ export interface KairoDesktopBridge {
   getInfo: () => Promise<{
     isDesktop: boolean;
     platform: string;
+    appVersion?: string;
     electronVersion: string;
     chromeVersion: string;
     adBlockLevel: AdBlockLevel;
     blockedCount: number;
     updateMode?: string;
     liveUiUrl?: string;
+    frameless?: boolean;
   }>;
   setAdBlockLevel: (level: AdBlockLevel) => Promise<{ adBlockLevel: AdBlockLevel }>;
   clearBrowsingData: () => Promise<{ ok: boolean }>;
   openExternal: (url: string) => Promise<{ ok: boolean }>;
-  preconnect?: (url: string) => Promise<{ ok: boolean }>;
+  preconnect?: (url: string, workspaceId?: WorkspaceId) => Promise<{ ok: boolean }>;
   reloadLiveUI?: () => Promise<{ ok: boolean; mode?: string }>;
-  openGoogleSignIn?: (url: string, isIncognito?: boolean) => Promise<{ signedIn: boolean }>;
+  openGoogleSignIn?: (
+    url: string,
+    isIncognito?: boolean,
+    workspaceId?: WorkspaceId
+  ) => Promise<{ signedIn: boolean }>;
+
+  // Frameless window controls
+  windowControl?: (
+    action: 'minimize' | 'maximize' | 'close' | 'isMaximized'
+  ) => Promise<{ ok: boolean; isMaximized: boolean }>;
+  onWindowMaximized?: (callback: (isMaximized: boolean) => void) => () => void;
+
+  // Download Manager
+  downloadAction?: (payload: {
+    action: 'open' | 'show-in-folder' | 'cancel';
+    id?: string;
+    savePath?: string;
+  }) => Promise<{ ok: boolean }>;
+  onDownloadUpdated?: (callback: (item: DesktopDownloadItem) => void) => () => void;
+
+  // Quick Screenshot Capture
+  captureScreenshot?: (rect?: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  }) => Promise<{ ok: boolean; dataUrl?: string; width?: number; height?: number }>;
+  copyImageDataUrl?: (dataUrl: string) => Promise<{ ok: boolean }>;
+  saveImageDataUrl?: (
+    dataUrl: string,
+    suggestedName?: string
+  ) => Promise<{ ok: boolean; filePath?: string; canceled?: boolean }>;
+
+  // Native Auto-Updater
+  checkForUpdate?: () => Promise<{
+    ok: boolean;
+    status: string;
+    version?: string;
+    releaseUrl?: string;
+  }>;
+  installUpdate?: () => Promise<{ ok: boolean }>;
+  onUpdateStatus?: (callback: (payload: DesktopUpdateStatus) => void) => () => void;
+
+  // Right-click Quick Translate
+  onQuickTranslate?: (callback: (text: string) => void) => () => void;
+
   onOpenTab: (callback: (url: string) => void) => () => void;
-  onAdBlocked: (callback: (payload: { count: number; url: string }) => void) => () => void;
+  onAdBlocked: (callback: (payload: { count: number; url?: string; delta?: number }) => void) => () => void;
 }
 
 export interface ElectronWebViewElement extends HTMLElement {
