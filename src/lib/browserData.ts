@@ -53,7 +53,89 @@ export const WALLPAPERS: Record<
     image: '/src/assets/images/wallpaper_nordic_ocean_1797344013054.jpg',
     darkScrim: true,
   },
+  custom: {
+    name: 'Ảnh nền của bạn',
+    image: null,
+    darkScrim: true,
+  },
 };
+
+const CUSTOM_WALLPAPER_KEY = 'kairo_custom_wallpaper_v1';
+
+export function loadCustomWallpaper(): string | null {
+  try {
+    const val = localStorage.getItem(CUSTOM_WALLPAPER_KEY);
+    if (val && /^data:image\/(png|jpeg|jpg|webp|gif|avif);base64,/i.test(val)) {
+      return val;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+export function saveCustomWallpaper(dataUrl: string | null): boolean {
+  try {
+    if (!dataUrl) {
+      localStorage.removeItem(CUSTOM_WALLPAPER_KEY);
+    } else {
+      localStorage.setItem(CUSTOM_WALLPAPER_KEY, dataUrl);
+    }
+    window.dispatchEvent(new CustomEvent('kairo-custom-wallpaper-changed'));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function compressWallpaperFile(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (!file.type || !/^image\/(png|jpeg|jpg|webp|gif|avif)$/i.test(file.type)) {
+      reject(new Error('Vui lòng chọn tệp hình ảnh hợp lệ (JPG, PNG, WebP, GIF).'));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Không thể đọc tệp ảnh đã chọn.'));
+    reader.onload = () => {
+      const rawDataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!rawDataUrl) {
+        reject(new Error('Dữ liệu ảnh trống.'));
+        return;
+      }
+      // Keep small GIFs as-is to preserve animation
+      if (file.type === 'image/gif' && rawDataUrl.length < 2_500_000) {
+        resolve(rawDataUrl);
+        return;
+      }
+      const img = new Image();
+      img.onerror = () => reject(new Error('Tệp hình ảnh bị hỏng hoặc không được hỗ trợ.'));
+      img.onload = () => {
+        const maxW = 1920;
+        const maxH = 1200;
+        let { width, height } = img;
+        const ratio = Math.min(1, maxW / width, maxH / height);
+        width = Math.max(1, Math.round(width * ratio));
+        height = Math.max(1, Math.round(height * ratio));
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(rawDataUrl);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        let compressed = canvas.toDataURL('image/webp', 0.85);
+        if (!compressed.startsWith('data:image/webp') || compressed.length > 2_600_000) {
+          compressed = canvas.toDataURL('image/jpeg', 0.82);
+        }
+        resolve(compressed);
+      };
+      img.src = rawDataUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+}
 
 export const ACCENT_THEMES: Record<
   AccentColor,

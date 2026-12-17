@@ -449,12 +449,27 @@ export function useCloudSync() {
   const signInWithGoogle = useCallback(async () => {
     setAuthError(null);
     try {
+      googleProvider.setCustomParameters({ prompt: 'select_account' });
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
       const msg =
         err instanceof Error && err.message.includes('popup-closed-by-user')
           ? 'Bạn đã đóng cửa sổ đăng nhập.'
           : 'Không thể đăng nhập Google lúc này. Hãy thử lại.';
+      setAuthError(msg);
+    }
+  }, []);
+
+  const switchGoogleAccount = useCallback(async () => {
+    setAuthError(null);
+    try {
+      googleProvider.setCustomParameters({ prompt: 'select_account' });
+      await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message.includes('popup-closed-by-user')
+          ? 'Bạn đã hủy đổi tài khoản.'
+          : 'Không thể đổi tài khoản Google lúc này. Hãy thử lại.';
       setAuthError(msg);
     }
   }, []);
@@ -784,6 +799,7 @@ export function useCloudSync() {
     devices,
     totalAdsBlocked,
     signInWithGoogle,
+    switchGoogleAccount,
     signOutAccount,
     updateSettings,
     addBookmark,

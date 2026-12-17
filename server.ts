@@ -2984,6 +2984,159 @@ export function createApiApp() {
     }
   });
 
+  // Built-in Media Inspector (extracts direct HTML5 video/audio, og:video & platform streams with strict SSRF guard)
+  app.get('/api/media/inspect', async (req, res) => {
+    const rawUrl = String(req.query.url || '').trim();
+    if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) {
+      res.status(400).json({ error: 'Vui lòng cung cấp địa chỉ http/https hợp lệ.' });
+      return;
+    }
+
+    try {
+      const safeUrl = await assertSafeExternalUrl(rawUrl, false);
+      const urlStr = safeUrl.toString();
+      const host = safeUrl.hostname.toLowerCase();
+      const items: Array<{
+        url: string;
+        title: string;
+        type: 'video' | 'audio' | 'stream';
+        mime?: string;
+        quality?: string;
+        platform?: string;
+        thumbnail?: string;
+      }> = [];
+
+      // 1. Direct media file URL
+      const extMatch = safeUrl.pathname.toLowerCase().match(/\.(mp4|webm|m4v|mov|mp3|m4a|ogg|wav|flac|m3u8)(\?|$)/);
+      if (extMatch) {
+        const ext = extMatch[1];
+        const isAudio = ext === 'mp3' || ext === 'm4a' || ext === 'ogg' || ext === 'wav' || ext === 'flac';
+        const isStream = ext === 'm3u8';
+        items.push({
+          url: urlStr,
+          title: decodeURIComponent(safeUrl.pathname.split('/').pop() || `media.${ext}`),
+          type: isStream ? 'stream' : isAudio ? 'audio' : 'video',
+          quality: isAudio ? 'Audio gốc' : isStream ? 'HLS Stream' : 'Video HD gốc',
+          platform: host.replace(/^www\./, ''),
+        });
+        res.json({ ok: true, pageUrl: urlStr, title: items[0].title, platform: items[0].platform, items });
+        return;
+      }
+
+      // 2. YouTube watch / shorts / youtu.be metadata
+      const ytMatch =
+        urlStr.match(/(?:youtube\.com\/(?:watch\?v=|shorts\/|embed\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/i);
+      if (ytMatch && ytMatch[1]) {
+        const videoId = ytMatch[1];
+        const oembed = await fetchYouTubeOEmbed(videoId).catch(() => null);
+        const title = oembed?.title || `YouTube Video (${videoId})`;
+        const thumb = `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+        res.json({
+          ok: true,
+          pageUrl: urlStr,
+          title,
+          platform: 'YouTube',
+          youtubeId: videoId,
+          thumbnail: thumb,
+          items: [
+            {
+              url: `https://www.youtube.com/watch?v=${videoId}`,
+              title,
+              type: 'video',
+              quality: 'YouTube HD / PiP',
+              platform: 'YouTube',
+              thumbnail: thumb,
+            },
+          ],
+        });
+        return;
+      }
+
+      // 3. Generic webpage HTML5 <video>, <audio>, <source>, og:video, twitter:player:stream sniffer
+      const fetched = await safeFetchHtml(urlStr, false, true);
+      const html = fetched.html || '';
+      const $ = cheerio.load(html);
+      const pageTitle =
+        $('meta[property="og:title"]').attr('content') ||
+        $('title').first().text().trim() ||
+        host.replace(/^www\./, '');
+      const thumbnail =
+        $('meta[property="og:image"]').attr('content') ||
+        $('video').first().attr('poster') ||
+        undefined;
+
+      const seen = new Set<string>();
+      const pushMedia = (rawSrc: string | undefined, type: 'video' | 'audio' | 'stream', quality?: string) => {
+        if (!rawSrc) return;
+        try {
+          const resolved = new URL(rawSrc.trim(), fetched.finalUrl).toString();
+          if (!/^https?:\/\//i.test(resolved) || seen.has(resolved)) return;
+          seen.add(resolved);
+          const lower = resolved.toLowerCase();
+          const detectedType: 'video' | 'audio' | 'stream' =
+            lower.includes('.m3u8')
+              ? 'stream'
+              : /\.(mp3|m4a|ogg|wav|aac)(\?|$)/.test(lower)
+              ? 'audio'
+              : type;
+          items.push({
+            url: resolved,
+            title: pageTitle,
+            type: detectedType,
+            quality: quality || (detectedType === 'audio' ? 'Audio' : detectedType === 'stream' ? 'HLS' : 'Video'),
+            platform: host.replace(/^www\./, ''),
+            thumbnail,
+          });
+        } catch {
+          // ignore malformed media src
+        }
+      };
+
+      pushMedia($('meta[property="og:video:secure_url"]').attr('content'), 'video', 'OG Video HD');
+      pushMedia($('meta[property="og:video:url"]').attr('content'), 'video', 'OG Video');
+      pushMedia($('meta[property="og:video"]').attr('content'), 'video', 'OG Video');
+      pushMedia($('meta[name="twitter:player:stream"]').attr('content'), 'video', 'Stream HD');
+
+      $('video').each((_i, el) => {
+        pushMedia($(el).attr('src'), 'video', 'HTML5 Video');
+        $(el)
+          .find('source')
+          .each((_j, srcEl) => {
+            pushMedia($(srcEl).attr('src'), 'video', $(srcEl).attr('label') || $(srcEl).attr('size') || 'HTML5 Video');
+          });
+      });
+
+      $('audio').each((_i, el) => {
+        pushMedia($(el).attr('src'), 'audio', 'HTML5 Audio');
+        $(el)
+          .find('source')
+          .each((_j, srcEl) => {
+            pushMedia($(srcEl).attr('src'), 'audio', 'HTML5 Audio');
+          });
+      });
+
+      // Regex fallback for embedded direct .mp4 / .mp3 / .m3u8 links inside JSON-LD / inline player configs
+      const rawMatches = html.match(/https?:\/\/[^"'\\s<>]+\.(?:mp4|webm|m3u8|mp3|m4a)(?:\?[^"'\\s<>]*)?/gi) || [];
+      for (const m of rawMatches.slice(0, 12)) {
+        const clean = m.replace(/\\u0026/g, '&').replace(/\\\//g, '/');
+        if (/doubleclick|googlesyndication|adservice|analytics/i.test(clean)) continue;
+        pushMedia(clean, 'video');
+      }
+
+      res.json({
+        ok: true,
+        pageUrl: fetched.finalUrl,
+        title: pageTitle,
+        platform: host.replace(/^www\./, ''),
+        thumbnail,
+        items: items.slice(0, 16),
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Không thể phân tích media trên trang này.';
+      res.status(400).json({ ok: false, error: message, items: [] });
+    }
+  });
+
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found' });
   });

@@ -2,8 +2,10 @@ import React, { useState } from 'react';
 import {
   ArrowLeftRight,
   Bot,
+  ClipboardList,
   ExternalLink,
   Languages,
+  Layers,
   Loader2,
   MessageCircle,
   MessagesSquare,
@@ -21,8 +23,11 @@ interface MiniAppSidebarProps {
   visible: boolean;
   activeApp: MiniAppId | null;
   workspaceId: WorkspaceId;
+  partitionOverride?: string;
   onSelectApp: (app: MiniAppId | null) => void;
   onOpenNotes: () => void;
+  onOpenSnippets?: () => void;
+  onOpenDropShelf?: () => void;
   onOpenInTab: (url: string) => void;
 }
 
@@ -54,8 +59,11 @@ export const MiniAppSidebar: React.FC<MiniAppSidebarProps> = ({
   visible,
   activeApp,
   workspaceId,
+  partitionOverride,
   onSelectApp,
   onOpenNotes,
+  onOpenSnippets,
+  onOpenDropShelf,
   onOpenInTab,
 }) => {
   const isDesktop = isElectronDesktop();
@@ -108,7 +116,7 @@ export const MiniAppSidebar: React.FC<MiniAppSidebarProps> = ({
     window.speechSynthesis.speak(u);
   };
 
-  const partition = `persist:kairo-${workspaceId || 'personal'}`;
+  const partition = partitionOverride || `persist:kairo-${workspaceId || 'personal'}`;
 
   return (
     <div className="flex shrink-0 h-full border-l border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-950">
@@ -345,6 +353,28 @@ export const MiniAppSidebar: React.FC<MiniAppSidebarProps> = ({
         >
           <StickyNote className="w-4 h-4" />
         </button>
+
+        {onOpenSnippets && (
+          <button
+            type="button"
+            onClick={onOpenSnippets}
+            title="Kho Clipboard & Mẫu văn bản nhanh (Alt+V)"
+            className="w-8 h-8 rounded-xl flex items-center justify-center text-sky-600 dark:text-sky-400 hover:bg-sky-500/10 transition-colors"
+          >
+            <ClipboardList className="w-4 h-4" />
+          </button>
+        )}
+
+        {onOpenDropShelf && (
+          <button
+            type="button"
+            onClick={onOpenDropShelf}
+            title="Kệ Kéo-Thả Tạm (Drop Shelf / Pinboard)"
+            className="w-8 h-8 rounded-xl flex items-center justify-center text-amber-600 dark:text-amber-400 hover:bg-amber-500/10 transition-colors"
+          >
+            <Layers className="w-4 h-4" />
+          </button>
+        )}
       </aside>
     </div>
   );

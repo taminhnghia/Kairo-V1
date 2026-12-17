@@ -1,6 +1,6 @@
 export type ThemeMode = 'light' | 'dark' | 'system';
 export type AccentColor = 'blue' | 'emerald' | 'slate' | 'amber' | 'rose';
-export type WallpaperId = 'minimal' | 'alpine' | 'zen' | 'nordic';
+export type WallpaperId = 'minimal' | 'alpine' | 'zen' | 'nordic' | 'custom';
 export type TabLayout = 'horizontal' | 'vertical';
 export type DensityMode = 'comfortable' | 'compact';
 export type AdBlockLevel = 'off' | 'standard' | 'strict';

@@ -20,7 +20,13 @@ import {
   NewsstandArticle,
   SyncedDeviceItem,
 } from '../types/browser';
-import { ACCENT_THEMES, BRAND_NAME, extractDomain, WALLPAPERS } from '../lib/browserData';
+import {
+  ACCENT_THEMES,
+  BRAND_NAME,
+  extractDomain,
+  loadCustomWallpaper,
+  WALLPAPERS,
+} from '../lib/browserData';
 import { SiteFavicon } from './SiteFavicon';
 import { KairoLogo } from './KairoLogo';
 
@@ -104,9 +110,25 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
     return () => window.clearInterval(timer);
   }, []);
 
+  const [customWallpaperUrl, setCustomWallpaperUrl] = useState<string | null>(() =>
+    loadCustomWallpaper()
+  );
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [settings.wallpaper, customWallpaperUrl]);
+
+  useEffect(() => {
+    const syncCustom = () => setCustomWallpaperUrl(loadCustomWallpaper());
+    window.addEventListener('kairo-custom-wallpaper-changed', syncCustom);
+    return () => window.removeEventListener('kairo-custom-wallpaper-changed', syncCustom);
+  }, []);
+
   const accent = ACCENT_THEMES[settings.accentColor];
-  const wallpaper = WALLPAPERS[settings.wallpaper];
-  const hasWallpaper = !isIncognito && Boolean(wallpaper.image) && !imgFailed;
+  const wallpaper = WALLPAPERS[settings.wallpaper] || WALLPAPERS.alpine;
+  const activeWallpaperImage =
+    settings.wallpaper === 'custom' ? customWallpaperUrl : wallpaper.image;
+  const hasWallpaper = !isIncognito && Boolean(activeWallpaperImage) && !imgFailed;
 
   const pinnedBookmarks = useMemo(
     () => bookmarks.filter((b) => b.isPinned).slice(0, 8),
@@ -242,21 +264,26 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
   }
 
   return (
-    <div className="relative h-full w-full overflow-y-auto bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-slate-100">
-      {hasWallpaper && wallpaper.image && (
+    <div
+      className={`relative h-full w-full overflow-hidden text-slate-900 dark:text-slate-100 ${
+        hasWallpaper ? 'bg-slate-950' : 'bg-slate-50 dark:bg-[#0B1120]'
+      }`}
+    >
+      {hasWallpaper && activeWallpaperImage && (
         <div className="absolute inset-0 pointer-events-none select-none overflow-hidden">
           <img
-            src={wallpaper.image}
+            src={activeWallpaperImage}
             alt={wallpaper.name}
             referrerPolicy="no-referrer"
             onError={() => setImgFailed(true)}
-            className="w-full h-full object-cover"
+            className="w-full h-full object-cover scale-[1.01]"
           />
-          <div className="absolute inset-0 bg-gradient-to-b from-slate-950/60 via-slate-950/45 to-slate-950/80" />
+          <div className="absolute inset-0 bg-gradient-to-b from-slate-950/60 via-slate-950/45 to-slate-950/85" />
         </div>
       )}
 
-      <div className="relative z-10 min-h-full max-w-4xl mx-auto px-6 py-8 md:py-12 flex flex-col justify-between gap-8">
+      <div className="relative z-10 h-full w-full overflow-y-auto">
+        <div className="min-h-full max-w-4xl mx-auto px-6 py-8 md:py-12 flex flex-col justify-between gap-8">
         {/* Top quiet metrics & action buttons */}
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div
@@ -631,7 +658,13 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
                       >
                         {item.source} · Đọc nhanh
                       </span>
-                      <p className="text-xs font-semibold leading-snug line-clamp-2 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
+                      <p
+                        className={`text-xs font-semibold leading-snug line-clamp-2 transition-colors ${
+                          hasWallpaper
+                            ? 'group-hover:text-sky-300'
+                            : 'group-hover:text-blue-600 dark:group-hover:text-blue-400'
+                        }`}
+                      >
                         {item.title}
                       </p>
                     </div>
@@ -664,6 +697,7 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
           </span>
           <span aria-hidden="true">·</span>
           <span>Nhấn Ctrl+K để mở bảng lệnh nhanh</span>
+        </div>
         </div>
       </div>
     </div>

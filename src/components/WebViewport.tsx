@@ -10,12 +10,15 @@ import {
   Globe,
   Highlighter,
   Languages,
+  Layers,
   Moon,
   Printer,
+  QrCode,
   Radio,
   RefreshCw,
   Search,
   ShieldCheck,
+  Sparkles,
   Square,
   StickyNote,
   Trash2,
@@ -43,6 +46,7 @@ import { MusicViewport } from './MusicViewport';
 import { ProtectedAppHub } from './ProtectedAppHub';
 import { YouTubeViewport } from './YouTubeViewport';
 import { isElectronDesktop } from '../lib/desktopBridge';
+import { smartConvertSelection } from '../lib/powerTools';
 
 interface WebViewportProps {
   tab: BrowserTab;
@@ -74,6 +78,13 @@ interface WebViewportProps {
   onOpenCustomize: () => void;
   onOpenPasswords: () => void;
   onOpenNotes: () => void;
+  activePartition?: string;
+  renderSettingsView?: () => React.ReactNode;
+  onLittlePreview?: (url: string) => void;
+  onOpenQr?: (value: string, title?: string) => void;
+  onPinToDropShelf?: (text: string, sourceUrl?: string) => void;
+  onFormDraft?: (draft: { url: string; pageTitle: string; fieldLabel: string; text: string }) => void;
+  onPageDigest?: (tabId: string, digest: string) => void;
   onSyncDesktopTab?: (
     tabId: string,
     patch: {
@@ -99,17 +110,34 @@ const HIGHLIGHT_DOTS: Array<{ color: HighlightColor; label: string; dot: string 
   { color: 'blue', label: 'Xanh dương', dot: 'bg-sky-400' },
 ];
 
+function renderBionicSegment(text: string, keyPrefix: string): React.ReactNode {
+  const tokens = text.split(/(\s+)/);
+  return tokens.map((tok, idx) => {
+    if (!tok || /^\s+$/.test(tok) || tok.length <= 1) return tok;
+    const splitAt = tok.length <= 3 ? 1 : Math.ceil(tok.length * 0.45);
+    return (
+      <React.Fragment key={`${keyPrefix}-${idx}`}>
+        <strong className="font-semibold">{tok.slice(0, splitAt)}</strong>
+        {tok.slice(splitAt)}
+      </React.Fragment>
+    );
+  });
+}
+
 function renderHighlightedText(
   text: string,
   query: string,
-  savedHighlights: WebHighlight[] = []
+  savedHighlights: WebHighlight[] = [],
+  bionic = false
 ): React.ReactNode {
   const q = query.trim();
   const activeSnippets = savedHighlights
     .map((h) => h.text.trim())
     .filter((t) => t.length >= 3 && text.toLowerCase().includes(t.toLowerCase()));
 
-  if (!q && activeSnippets.length === 0) return text;
+  if (!q && activeSnippets.length === 0) {
+    return bionic ? renderBionicSegment(text, 'bio') : text;
+  }
 
   const patterns: Array<{ text: string; className: string }> = [];
   if (q) {
@@ -121,7 +149,9 @@ function renderHighlightedText(
       patterns.push({ text: t, className: HIGHLIGHT_CLASSES[h.color] });
     }
   }
-  if (patterns.length === 0) return text;
+  if (patterns.length === 0) {
+    return bionic ? renderBionicSegment(text, 'bio') : text;
+  }
 
   // Sort longer matches first so overlapping highlights don't break
   patterns.sort((a, b) => b.text.length - a.text.length);
@@ -139,7 +169,7 @@ function renderHighlightedText(
         </mark>
       );
     }
-    return part;
+    return bionic ? renderBionicSegment(part, `p-${i}`) : part;
   });
 }
 
@@ -173,10 +203,18 @@ export const WebViewport: React.FC<WebViewportProps> = ({
   onOpenCustomize,
   onOpenPasswords,
   onOpenNotes,
+  activePartition,
+  renderSettingsView,
+  onLittlePreview,
+  onOpenQr,
+  onPinToDropShelf,
+  onFormDraft,
+  onPageDigest,
   onSyncDesktopTab,
 }) => {
   const accent = ACCENT_THEMES[settings.accentColor];
   const [readerTheme, setReaderTheme] = useState<ReaderTheme>('light');
+  const [bionicReading, setBionicReading] = useState(false);
   const [findQuery, setFindQuery] = useState('');
   const [findStats, setFindStats] = useState<{ active: number; total: number }>({
     active: 0,
@@ -185,12 +223,13 @@ export const WebViewport: React.FC<WebViewportProps> = ({
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [speechRate, setSpeechRate] = useState<number>(1.0);
 
-  // Inline Instant Translate & Web Highlighter selection popover state
+  // Inline Instant Translate, Smart Converter & Web Highlighter selection popover state
   const [selectedText, setSelectedText] = useState('');
   const [selectionRect, setSelectionRect] = useState<{ top: number; left: number } | null>(null);
   const [translatedText, setTranslatedText] = useState<string | null>(null);
   const [translating, setTranslating] = useState(false);
   const [showHighlightsPanel, setShowHighlightsPanel] = useState(false);
+  const smartConversion = useMemo(() => smartConvertSelection(selectedText), [selectedText]);
 
   const cleanIframeRef = useRef<HTMLIFrameElement>(null);
   const findInputRef = useRef<HTMLInputElement>(null);
@@ -388,6 +427,11 @@ export const WebViewport: React.FC<WebViewportProps> = ({
     );
   }
 
+  // 2a. Full Chrome-Style Browser Settings Page (kairo://settings)
+  if (tab.url === 'kairo://settings' && renderSettingsView) {
+    return <>{renderSettingsView()}</>;
+  }
+
   // 2b. Native Electron Desktop Chromium <webview> (MUST mount BEFORE loading skeleton so <webview> actually loads!)
   if (
     isElectronDesktop() &&
@@ -398,10 +442,11 @@ export const WebViewport: React.FC<WebViewportProps> = ({
   ) {
     return (
       <ElectronWebView
-        key={`desktop-wv-${tab.id}-${tab.workspaceId}`}
+        key={`desktop-wv-${tab.id}-${activePartition || tab.workspaceId}`}
         tabId={tab.id}
         url={tab.url}
         workspaceId={tab.workspaceId}
+        partitionOverride={activePartition}
         isIncognito={tab.isIncognito}
         isPrimary={isPrimary}
         zoomPercent={zoomPercent}
@@ -410,6 +455,9 @@ export const WebViewport: React.FC<WebViewportProps> = ({
         findOpen={findOpen}
         onCloseFind={onCloseFind}
         onSyncMeta={onSyncDesktopTab}
+        onLittlePreview={onLittlePreview}
+        onFormDraft={onFormDraft}
+        onPageDigest={onPageDigest}
       />
     );
   }
@@ -786,15 +834,33 @@ export const WebViewport: React.FC<WebViewportProps> = ({
     >
       {findBarOverlay}
 
-      {/* Floating Inline Translate & Smart Web Highlighter Popover */}
+      {/* Floating Inline Smart Selection Bar (Convert Currency/Units + Translate + QR + Drop Shelf + Highlighter) */}
       {selectedText && selectionRect && (
         <div
           style={{ top: selectionRect.top, left: selectionRect.left }}
-          className="absolute z-40 w-[315px] rounded-2xl bg-slate-900 text-white shadow-2xl border border-slate-700/80 p-2.5 space-y-2"
+          className="absolute z-40 w-[340px] rounded-2xl bg-slate-900 text-white shadow-2xl border border-slate-700/80 p-2.5 space-y-2"
           onMouseUp={(e) => e.stopPropagation()}
         >
-          <div className="flex items-center justify-between gap-1.5">
-            <div className="flex items-center gap-1.5">
+          {smartConversion && (
+            <div className="px-2.5 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-400/30 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-emerald-300 truncate">
+                  {smartConversion.sourceLabel} → {smartConversion.convertedText}
+                </p>
+                <p className="text-[10px] text-emerald-200/80 truncate">{smartConversion.note}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => navigator.clipboard?.writeText(smartConversion.convertedText).catch(() => {})}
+                className="px-2 py-0.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-[10px] font-semibold shrink-0"
+              >
+                Chép
+              </button>
+            </div>
+          )}
+
+          <div className="flex items-center justify-between gap-1">
+            <div className="flex items-center gap-1">
               {HIGHLIGHT_DOTS.map((d) => (
                 <button
                   key={d.color}
@@ -817,7 +883,7 @@ export const WebViewport: React.FC<WebViewportProps> = ({
                 className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium bg-blue-600 hover:bg-blue-500 transition-colors"
               >
                 <Languages className="w-3 h-3" />
-                {translating ? 'Đang dịch...' : 'Dịch nhanh'}
+                {translating ? 'Dịch...' : 'Dịch'}
               </button>
               <button
                 type="button"
@@ -827,6 +893,34 @@ export const WebViewport: React.FC<WebViewportProps> = ({
               >
                 <Volume2 className="w-3.5 h-3.5" />
               </button>
+              {onOpenQr && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenQr(selectedText, 'Mã QR đoạn văn bản đã chọn');
+                    setSelectedText('');
+                    setSelectionRect(null);
+                  }}
+                  title="Tạo mã QR quét sang điện thoại"
+                  className="p-1 rounded-lg hover:bg-slate-800 text-sky-300"
+                >
+                  <QrCode className="w-3.5 h-3.5" />
+                </button>
+              )}
+              {onPinToDropShelf && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onPinToDropShelf(selectedText, page.finalUrl);
+                    setSelectedText('');
+                    setSelectionRect(null);
+                  }}
+                  title="Ghim vào Kệ Kéo-Thả Tạm"
+                  className="p-1 rounded-lg hover:bg-slate-800 text-amber-300"
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -950,12 +1044,25 @@ export const WebViewport: React.FC<WebViewportProps> = ({
                   <button
                     type="button"
                     onClick={() =>
-                      setSpeechRate((r) => (r === 1 ? 1.25 : r === 1.25 ? 1.5 : 1))
+                      setSpeechRate((r) => (r === 1 ? 1.25 : r === 1.25 ? 1.5 : r === 1.5 ? 2 : 0.85))
                     }
-                    title="Tốc độ đọc giọng nói"
+                    title="Tốc độ đọc giọng nói (0.85x – 2.0x)"
                     className="px-1.5 py-1 rounded-lg text-[11px] font-mono opacity-75 hover:opacity-100"
                   >
                     {speechRate}x
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBionicReading((v) => !v)}
+                    title="Đọc nhanh Bionic: tô đậm đầu mỗi từ giúp mắt bám chữ nhanh gấp đôi"
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium transition-colors ${
+                      bionicReading
+                        ? 'bg-sky-600 text-white'
+                        : 'bg-current/10 hover:bg-current/15'
+                    }`}
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    Bionic
                   </button>
                 </div>
               )}
@@ -1086,7 +1193,7 @@ export const WebViewport: React.FC<WebViewportProps> = ({
                     key={index}
                     className="p-4 rounded-xl bg-current/5 border border-current/10 italic"
                   >
-                    {renderHighlightedText(block.text || '', findQuery, pageHighlights)}
+                    {renderHighlightedText(block.text || '', findQuery, pageHighlights, bionicReading)}
                   </blockquote>
                 );
               }
@@ -1094,7 +1201,9 @@ export const WebViewport: React.FC<WebViewportProps> = ({
                 return (
                   <ul key={index} className="list-disc pl-6 space-y-1.5">
                     {block.items.map((li, i) => (
-                      <li key={i}>{renderHighlightedText(li, findQuery, pageHighlights)}</li>
+                      <li key={i}>
+                        {renderHighlightedText(li, findQuery, pageHighlights, bionicReading)}
+                      </li>
                     ))}
                   </ul>
                 );
@@ -1120,7 +1229,11 @@ export const WebViewport: React.FC<WebViewportProps> = ({
                   />
                 );
               }
-              return <p key={index}>{renderHighlightedText(block.text || '', findQuery, pageHighlights)}</p>;
+              return (
+                <p key={index}>
+                  {renderHighlightedText(block.text || '', findQuery, pageHighlights, bionicReading)}
+                </p>
+              );
             })
           )}
         </div>

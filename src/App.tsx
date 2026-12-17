@@ -3,44 +3,35 @@ import {
   ArrowLeft,
   ArrowLeftRight,
   ArrowRight,
-  BatteryCharging,
-  Bookmark,
-  BookMarked,
   BookOpen,
   Camera,
-  Clock,
-  Cloud,
+  Clapperboard,
   Columns2,
-  Contrast,
   Copy,
   Download,
   ExternalLink,
   EyeOff,
-  FolderArchive,
   FolderKanban,
   Home,
   KeyRound,
   Lock,
-  Maximize2,
   Minimize2,
   Minus,
   Moon,
-  Palette,
-  PanelRight,
+  MoreVertical,
   Pin,
   Plus,
   Radio,
   RefreshCw,
   RotateCcw,
+  Route,
   Search,
   ShieldCheck,
   Sparkles,
   Square,
   Star,
-  StickyNote,
-  Wrench,
+  Tag,
   X,
-  Zap,
 } from 'lucide-react';
 import {
   BrowserTab,
@@ -64,6 +55,7 @@ import {
   ACCENT_THEMES,
   BRAND_NAME,
   createSafeId,
+  DEFAULT_SETTINGS,
   extractDomain,
   normalizeOmniboxInput,
   WORKSPACES,
@@ -92,6 +84,56 @@ import { DownloadTray } from './components/DownloadTray';
 import { ScreenshotModal } from './components/ScreenshotModal';
 import { QuickTranslateModal } from './components/QuickTranslateModal';
 import { MiniAppSidebar, type MiniAppId } from './components/MiniAppSidebar';
+import { ProfileHubPopover } from './components/ProfileHubPopover';
+import { BrowserMenuPopover } from './components/BrowserMenuPopover';
+import {
+  BrowserSettingsView,
+  type SearchEngineId,
+  type SettingsSectionId,
+  type StartupBehavior,
+} from './components/BrowserSettingsView';
+import {
+  buildTaskbarBadgeDataUrl,
+  WindowLabelPopover,
+} from './components/WindowLabelPopover';
+import { MediaDownloaderPopover } from './components/MediaDownloaderPopover';
+import { LittlePreviewModal } from './components/LittlePreviewModal';
+import { SnippetsVaultModal } from './components/SnippetsVaultModal';
+import { DropShelfModal } from './components/DropShelfModal';
+import { QuickQrModal } from './components/QuickQrModal';
+import { BossKeyOverlay } from './components/BossKeyOverlay';
+import { PageToolsPopover, type AutoRefreshConfig } from './components/PageToolsPopover';
+import {
+  type BrowserProfile,
+  type ProfileProxyConfig,
+  getInitials,
+  getProfileColorClass,
+  loadActiveProfileId,
+  loadProfiles,
+  saveActiveProfileId,
+  saveProfiles,
+} from './lib/profiles';
+import {
+  type ClipboardEntry,
+  type DetectedMediaItem,
+  type DropShelfItem,
+  type FormDraftItem,
+  loadClipboardHistory,
+  loadDropShelf,
+  loadFormDrafts,
+  loadRoutingRules,
+  loadSnippets,
+  matchUrlRoutingRule,
+  playAlertChime,
+  saveClipboardHistory,
+  saveDropShelf,
+  saveFormDrafts,
+  saveRoutingRules,
+  saveSnippets,
+  type SnippetItem,
+  upsertFormDraft,
+  type UrlRoutingRule,
+} from './lib/powerTools';
 import {
   type DesktopDownloadItem,
   type DesktopUpdateStatus,
@@ -106,6 +148,10 @@ const SITE_RULES_LOCAL_KEY = 'kairo_site_rules_v1';
 const HIGHLIGHTS_LOCAL_KEY = 'kairo_highlights_v1';
 const SESSIONS_LOCAL_KEY = 'kairo_sessions_v1';
 const LAST_SESSION_LOCAL_KEY = 'kairo_last_session_v1';
+const SEARCH_ENGINE_LOCAL_KEY = 'kairo_search_engine_v1';
+const STARTUP_BEHAVIOR_LOCAL_KEY = 'kairo_startup_behavior_v1';
+const STARTUP_URLS_LOCAL_KEY = 'kairo_startup_urls_v1';
+const WINDOW_LABEL_LOCAL_KEY = 'kairo_window_label_v1';
 
 const TAB_GROUP_STYLES: Record<
   TabGroupColor,
@@ -191,6 +237,11 @@ function loadRestoredSession(): {
   activeTabId: string;
 } {
   try {
+    const startupPref = localStorage.getItem(STARTUP_BEHAVIOR_LOCAL_KEY);
+    if (startupPref === 'newtab') {
+      const freshTab = createInitialTab('personal', false);
+      return { workspaceId: 'personal', tabs: [freshTab], activeTabId: freshTab.id };
+    }
     const raw = localStorage.getItem(LAST_SESSION_LOCAL_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as {
@@ -208,7 +259,9 @@ function loadRestoredSession(): {
             (t) =>
               t &&
               typeof t.url === 'string' &&
-              (t.url === 'kairo://newtab' || /^https?:\/\//i.test(t.url))
+              (t.url === 'kairo://newtab' ||
+                t.url === 'kairo://settings' ||
+                /^https?:\/\//i.test(t.url))
           )
           .slice(0, 20)
           .map((t) => ({
@@ -217,11 +270,16 @@ function loadRestoredSession(): {
               false
             ),
             id: typeof t.id === 'string' && t.id ? t.id : createSafeId('tab'),
-            title: typeof t.title === 'string' && t.title ? t.title : extractDomain(t.url) || 'Tab mới',
+            title:
+              t.url === 'kairo://settings'
+                ? 'Cài đặt — Kairo'
+                : typeof t.title === 'string' && t.title
+                ? t.title
+                : extractDomain(t.url) || 'Tab mới',
             url: t.url,
             faviconUrl: t.faviconUrl || null,
             isPinned: Boolean(t.isPinned),
-            groupId: t.groupId,
+            groupId: t.groupId ?? undefined,
             historyStack: [t.url],
             historyIndex: 0,
           }));
@@ -265,6 +323,87 @@ export default function App() {
   const [isWindowMaximized, setIsWindowMaximized] = useState(false);
   const [updateStatus, setUpdateStatus] = useState<DesktopUpdateStatus | null>(null);
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+
+  // Profiles, Compact Menu, Chrome-Style Settings & Taskbar Window Annotation State
+  const [profiles, setProfiles] = useState<BrowserProfile[]>(() => loadProfiles());
+  const [activeProfileId, setActiveProfileId] = useState<string>(() =>
+    loadActiveProfileId(loadProfiles())
+  );
+  const [profileHubOpen, setProfileHubOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [windowLabelOpen, setWindowLabelOpen] = useState(false);
+  const [windowLabel, setWindowLabel] = useState<string>(() => {
+    try {
+      const fromUrl = new URLSearchParams(window.location.search).get('winLabel');
+      if (fromUrl && fromUrl.trim()) return fromUrl.trim().slice(0, 48);
+      return localStorage.getItem(WINDOW_LABEL_LOCAL_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [windowLabelColor, setWindowLabelColor] = useState<BrowserProfile['color']>('blue');
+  const [searchEngine, setSearchEngine] = useState<SearchEngineId>(() => {
+    try {
+      const saved = localStorage.getItem(SEARCH_ENGINE_LOCAL_KEY) as SearchEngineId | null;
+      if (saved === 'google' || saved === 'duckduckgo' || saved === 'bing' || saved === 'kairo') {
+        return saved;
+      }
+    } catch {
+      // ignore
+    }
+    return 'google';
+  });
+  const [startupBehavior, setStartupBehavior] = useState<StartupBehavior>(() => {
+    try {
+      const saved = localStorage.getItem(STARTUP_BEHAVIOR_LOCAL_KEY);
+      if (saved === 'newtab' || saved === 'specific' || saved === 'restore') return saved;
+    } catch {
+      // ignore
+    }
+    return 'restore';
+  });
+  const [startupUrls, setStartupUrls] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(STARTUP_URLS_LOCAL_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown;
+        if (Array.isArray(parsed)) {
+          return parsed.filter((u): u is string => typeof u === 'string' && /^https?:\/\//i.test(u));
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  });
+
+  const activeProfile = useMemo(
+    () => profiles.find((p) => p.id === activeProfileId) || profiles[0],
+    [profiles, activeProfileId]
+  );
+
+  // Breakthrough Power Features State (Media Downloader, Little Preview, URL Auto-Routing, Snippets/Clipboard, Extensions, Drop Shelf, QR, Auto-Refresh, Form Recovery, Boss Key)
+  const [settingsInitialSection, setSettingsInitialSection] = useState<SettingsSectionId | undefined>(
+    undefined
+  );
+  const [routingRules, setRoutingRules] = useState<UrlRoutingRule[]>(() => loadRoutingRules());
+  const [snippets, setSnippets] = useState<SnippetItem[]>(() => loadSnippets());
+  const [clipboardHistory, setClipboardHistory] = useState<ClipboardEntry[]>(() =>
+    loadClipboardHistory()
+  );
+  const [detectedMedia, setDetectedMedia] = useState<DetectedMediaItem[]>([]);
+  const [mediaPopoverOpen, setMediaPopoverOpen] = useState(false);
+  const [snippetsOpen, setSnippetsOpen] = useState(false);
+  const [littlePreviewUrl, setLittlePreviewUrl] = useState<string | null>(null);
+  const [routingToast, setRoutingToast] = useState<string | null>(null);
+  const [dropShelfItems, setDropShelfItems] = useState<DropShelfItem[]>(() => loadDropShelf());
+  const [dropShelfOpen, setDropShelfOpen] = useState(false);
+  const [formDrafts, setFormDrafts] = useState<FormDraftItem[]>(() => loadFormDrafts());
+  const [pageToolsOpen, setPageToolsOpen] = useState(false);
+  const [quickQr, setQuickQr] = useState<{ value: string; title?: string } | null>(null);
+  const [bossKeyOpen, setBossKeyOpen] = useState(false);
+  const [autoRefreshMap, setAutoRefreshMap] = useState<Record<string, AutoRefreshConfig>>({});
+  const [autoRefreshNowMs, setAutoRefreshNowMs] = useState(() => Date.now());
 
   const [addressInput, setAddressInput] = useState('');
   const [omniboxFocused, setOmniboxFocused] = useState(false);
@@ -356,12 +495,109 @@ export default function App() {
     localStorage.setItem(SESSIONS_LOCAL_KEY, JSON.stringify(sessions));
   }, [sessions]);
 
+  useEffect(() => {
+    saveProfiles(profiles);
+  }, [profiles]);
+
+  useEffect(() => {
+    saveActiveProfileId(activeProfileId);
+  }, [activeProfileId]);
+
+  useEffect(() => {
+    localStorage.setItem(SEARCH_ENGINE_LOCAL_KEY, searchEngine);
+  }, [searchEngine]);
+
+  useEffect(() => {
+    localStorage.setItem(STARTUP_BEHAVIOR_LOCAL_KEY, startupBehavior);
+  }, [startupBehavior]);
+
+  useEffect(() => {
+    saveRoutingRules(routingRules);
+  }, [routingRules]);
+
+  useEffect(() => {
+    saveSnippets(snippets);
+  }, [snippets]);
+
+  useEffect(() => {
+    saveClipboardHistory(clipboardHistory);
+  }, [clipboardHistory]);
+
+  // Auto-apply saved Per-Profile Proxy configs to Electron sessions on startup
+  useEffect(() => {
+    const desktop = getDesktopBridge();
+    if (!desktop?.setProfileProxy) return;
+    for (const prof of profiles) {
+      if (prof.proxy?.enabled && prof.proxy.host && prof.proxy.port) {
+        void desktop.setProfileProxy(prof.partition, prof.proxy);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Capture copied text into Clipboard Vault & support Shift+Click Little Preview in Web mode
+  useEffect(() => {
+    const onCopy = () => {
+      const text = window.getSelection()?.toString().trim();
+      if (!text || text.length < 2) return;
+      setClipboardHistory((prev) => {
+        const deduped = prev.filter((item) => item.text !== text);
+        return [
+          {
+            id: createSafeId('clip'),
+            text: text.slice(0, 2000),
+            copiedAtMs: Date.now(),
+          },
+          ...deduped,
+        ].slice(0, 30);
+      });
+    };
+    const onShiftLinkClick = (e: MouseEvent) => {
+      if (!e.shiftKey || e.defaultPrevented) return;
+      const target = e.target as HTMLElement | null;
+      const anchor = target?.closest?.('a[href]') as HTMLAnchorElement | null;
+      if (anchor?.href && /^https?:\/\//i.test(anchor.href)) {
+        e.preventDefault();
+        e.stopPropagation();
+        setLittlePreviewUrl(anchor.href);
+      }
+    };
+    document.addEventListener('copy', onCopy);
+    document.addEventListener('click', onShiftLinkClick, true);
+    return () => {
+      document.removeEventListener('copy', onCopy);
+      document.removeEventListener('click', onShiftLinkClick, true);
+    };
+  }, []);
+
+  // Link signed-in Google account metadata to active browser profile
+  useEffect(() => {
+    if (!cloud.user?.email) return;
+    setProfiles((prev) =>
+      prev.map((p) =>
+        p.id === activeProfileId
+          ? {
+              ...p,
+              linkedEmail: cloud.user!.email,
+              photoURL: cloud.user!.photoURL || p.photoURL || null,
+            }
+          : p
+      )
+    );
+  }, [cloud.user?.email, cloud.user?.photoURL, activeProfileId]);
+
   // Automatic Session Persistence: restore open non-incognito tabs next time Kairo opens
   useEffect(() => {
     const timer = window.setTimeout(() => {
       try {
         const persistable: PersistedTabSnapshot[] = tabs
-          .filter((t) => !t.isIncognito && (t.url === 'kairo://newtab' || /^https?:\/\//i.test(t.url)))
+          .filter(
+            (t) =>
+              !t.isIncognito &&
+              (t.url === 'kairo://newtab' ||
+                t.url === 'kairo://settings' ||
+                /^https?:\/\//i.test(t.url))
+          )
           .slice(0, 20)
           .map((t) => ({
             id: t.id,
@@ -417,7 +653,7 @@ export default function App() {
     return tabs.find((t) => t.id === splitTabId) || null;
   }, [tabs, splitTabId, activeTab.id]);
 
-  // Keep omnibox synced with active tab URL
+  // Keep omnibox synced with active tab URL & sync Taskbar Window Title + Windows Overlay Badge!
   useEffect(() => {
     if (!activeTab) return;
     if (activeTab.url === 'kairo://newtab' || activeTab.url === 'veloce://newtab') {
@@ -431,6 +667,27 @@ export default function App() {
       setAddressInput(activeTab.url);
     }
   }, [activeTab?.id, activeTab?.url, activeTab?.searchQuery]);
+
+  useEffect(() => {
+    const cleanLabel = windowLabel.trim();
+    const tabTitle = activeTab?.title || 'Tab mới';
+    const fullTitle = cleanLabel
+      ? `[${cleanLabel}] ${tabTitle} — ${BRAND_NAME}`
+      : `${tabTitle} — ${BRAND_NAME} (${activeProfile.name})`;
+    document.title = fullTitle;
+
+    const desktop = getDesktopBridge();
+    if (desktop?.setWindowMeta) {
+      const badgeLabel = cleanLabel || (activeProfile.id !== 'profile-personal' ? activeProfile.name : '');
+      const badgeColor = cleanLabel ? windowLabelColor : activeProfile.color;
+      const badgeDataUrl = badgeLabel ? buildTaskbarBadgeDataUrl(badgeLabel, badgeColor) : null;
+      void desktop.setWindowMeta({
+        title: fullTitle,
+        label: badgeLabel || BRAND_NAME,
+        badgeDataUrl,
+      });
+    }
+  }, [windowLabel, windowLabelColor, activeTab?.title, activeProfile.id, activeProfile.name, activeProfile.color]);
 
   // Auto-hibernation timer for inactive background tabs
   useEffect(() => {
@@ -518,25 +775,89 @@ export default function App() {
       options?: { pushHistory?: boolean; bypassCache?: boolean; preferredRenderMode?: RenderMode }
     ) => {
       const pushHistory = options?.pushHistory ?? true;
+      const trimmedLower = rawInput.trim().toLowerCase();
+
+      // Built-in Chrome-style Browser Settings page (kairo://settings)
+      if (trimmedLower === 'kairo://settings' || trimmedLower === 'chrome://settings') {
+        setTabs((prev) =>
+          prev.map((tab) => {
+            if (tab.id !== tabId) return tab;
+            const nextStack = pushHistory
+              ? [...tab.historyStack.slice(0, tab.historyIndex + 1), 'kairo://settings']
+              : tab.historyStack;
+            return {
+              ...tab,
+              title: 'Cài đặt — Kairo',
+              url: 'kairo://settings',
+              faviconUrl: null,
+              isSleeping: false,
+              isLoading: false,
+              error: null,
+              historyStack: nextStack,
+              historyIndex: pushHistory ? nextStack.length - 1 : tab.historyIndex,
+              pageContent: null,
+              searchResults: null,
+              searchQuery: null,
+              lastActiveAt: Date.now(),
+            };
+          })
+        );
+        return;
+      }
+
       const normalized = normalizeOmniboxInput(rawInput);
 
       const targetDomain = normalized.type === 'url' ? extractDomain(normalized.target) : '';
 
-      // Native Electron Desktop Fast-Path: open 100% of websites & Google Search directly in real Chromium <webview>!
+      const buildSearchUrl = (queryText: string) => {
+        const q = encodeURIComponent(queryText);
+        if (searchEngine === 'duckduckgo') return `https://duckduckgo.com/?q=${q}`;
+        if (searchEngine === 'bing') return `https://www.bing.com/search?q=${q}`;
+        return `https://www.google.com/search?q=${q}`;
+      };
+
+      const searchEngineTitle =
+        searchEngine === 'duckduckgo'
+          ? 'DuckDuckGo'
+          : searchEngine === 'bing'
+          ? 'Bing'
+          : 'Google';
+
+      // Auto-Routing Rules: automatically switch to the matching Browser Profile & cookie container!
+      if (normalized.type === 'url') {
+        const matchedRule = matchUrlRoutingRule(normalized.target, routingRules);
+        if (matchedRule && matchedRule.profileId !== activeProfileId) {
+          const targetProf = profiles.find((p) => p.id === matchedRule.profileId);
+          if (targetProf) {
+            setActiveProfileId(targetProf.id);
+            setWorkspaceId(targetProf.workspaceId);
+            cloud.updateSettings({ accentColor: targetProf.color });
+            setTabs((prev) =>
+              prev.map((t) =>
+                t.id === tabId ? { ...t, workspaceId: targetProf.workspaceId } : t
+              )
+            );
+            setRoutingToast(
+              `Tự động chuyển sang hồ sơ “${targetProf.name}” (${matchedRule.pattern})`
+            );
+            window.setTimeout(() => setRoutingToast(null), 3500);
+          }
+        }
+      }
+
+      // Native Electron Desktop Fast-Path: open 100% of websites & selected Search Engine directly in real Chromium <webview>!
       if (
         isElectronDesktop() &&
-        (normalized.type === 'url' || normalized.type === 'search') &&
+        (normalized.type === 'url' || (normalized.type === 'search' && searchEngine !== 'kairo')) &&
         options?.preferredRenderMode !== 'reader' &&
         options?.preferredRenderMode !== 'clean'
       ) {
         const desktopUrl =
-          normalized.type === 'search'
-            ? `https://www.google.com/search?q=${encodeURIComponent(normalized.target)}`
-            : normalized.target;
+          normalized.type === 'search' ? buildSearchUrl(normalized.target) : normalized.target;
         const desktopDomain = extractDomain(desktopUrl);
         const desktopTitle =
           normalized.type === 'search'
-            ? `${normalized.target} - Google`
+            ? `${normalized.target} - ${searchEngineTitle}`
             : desktopDomain || desktopUrl;
         let isTabIncognito = false;
         setTabs((prev) =>
@@ -809,11 +1130,16 @@ export default function App() {
     },
     [
       siteRules,
+      searchEngine,
+      routingRules,
+      profiles,
+      activeProfileId,
       settings.adBlockLevel,
       settings.httpsOnly,
       settings.antiFingerprint,
       cloud.incrementAdsBlocked,
       cloud.recordHistory,
+      cloud.updateSettings,
     ]
   );
 
@@ -906,6 +1232,225 @@ export default function App() {
     },
     [tabs]
   );
+
+  // Open Chrome-style kairo://settings tab (reuses existing Settings tab if already open)
+  const openSettingsTab = useCallback(
+    (section?: string) => {
+      if (section) {
+        setSettingsInitialSection(section as SettingsSectionId);
+      }
+      const existing = tabs.find((t) => t.url === 'kairo://settings');
+      if (existing) {
+        setWorkspaceId(existing.workspaceId);
+        setActiveTabId(existing.id);
+        return;
+      }
+      const next = createInitialTab(workspaceId, false);
+      setTabs((prev) => [...prev, next]);
+      setActiveTabId(next.id);
+      void navigateTab(next.id, 'kairo://settings');
+    },
+    [tabs, workspaceId, navigateTab]
+  );
+
+  // Per-Profile Proxy, URL Auto-Routing & Snippets Handlers
+  const handleUpdateProfileProxy = useCallback(
+    async (profileId: string, proxy: ProfileProxyConfig) => {
+      let targetPartition = '';
+      setProfiles((prev) =>
+        prev.map((p) => {
+          if (p.id !== profileId) return p;
+          targetPartition = p.partition;
+          return { ...p, proxy };
+        })
+      );
+      const desktop = getDesktopBridge();
+      const matched = targetPartition || profiles.find((p) => p.id === profileId)?.partition;
+      if (desktop?.setProfileProxy && matched) {
+        await desktop.setProfileProxy(matched, proxy);
+      }
+    },
+    [profiles]
+  );
+
+  const handleAddRoutingRule = useCallback(
+    (input: { pattern: string; profileId: string; note?: string }) => {
+      setRoutingRules((prev) => [
+        {
+          id: createSafeId('rule'),
+          pattern: input.pattern,
+          profileId: input.profileId,
+          enabled: true,
+          note: input.note,
+        },
+        ...prev,
+      ]);
+    },
+    []
+  );
+
+  const handleToggleRoutingRule = useCallback((id: string) => {
+    setRoutingRules((prev) =>
+      prev.map((r) => (r.id === id ? { ...r, enabled: !r.enabled } : r))
+    );
+  }, []);
+
+  const handleDeleteRoutingRule = useCallback((id: string) => {
+    setRoutingRules((prev) => prev.filter((r) => r.id !== id));
+  }, []);
+
+  const handleAddSnippet = useCallback(
+    (input: {
+      shortcut: string;
+      title: string;
+      content: string;
+      category: SnippetItem['category'];
+    }) => {
+      setSnippets((prev) => [
+        {
+          id: createSafeId('snip'),
+          shortcut: input.shortcut,
+          title: input.title,
+          content: input.content,
+          category: input.category,
+          createdAtMs: Date.now(),
+        },
+        ...prev,
+      ]);
+    },
+    []
+  );
+
+  const handleDeleteSnippet = useCallback((id: string) => {
+    setSnippets((prev) => prev.filter((s) => s.id !== id));
+  }, []);
+
+  const handleCaptureClipboardNow = useCallback(async () => {
+    try {
+      const text = (await navigator.clipboard.readText()).trim();
+      if (!text) return;
+      setClipboardHistory((prev) => {
+        const deduped = prev.filter((c) => c.text !== text);
+        return [
+          {
+            id: createSafeId('clip'),
+            text: text.slice(0, 2000),
+            copiedAtMs: Date.now(),
+            sourceDomain: activeTab.url.startsWith('http') ? extractDomain(activeTab.url) : undefined,
+          },
+          ...deduped,
+        ].slice(0, 30);
+      });
+    } catch {
+      // clipboard permission denied
+    }
+  }, [activeTab.url]);
+
+  const handleInsertSnippetIntoPage = useCallback(
+    (text: string) => {
+      if (isElectronDesktop() && activeTab.renderMode === 'live' && /^https?:\/\//i.test(activeTab.url)) {
+        dispatchWebViewCommand(activeTab.id, 'insertText', text);
+      }
+    },
+    [activeTab.id, activeTab.renderMode, activeTab.url]
+  );
+
+  // Multi-profile management (each profile has its own isolated Electron cookie partition)
+  const handleSelectProfile = useCallback(
+    (profileId: string) => {
+      const target = profiles.find((p) => p.id === profileId);
+      if (!target) return;
+      setActiveProfileId(target.id);
+      switchWorkspace(target.workspaceId);
+      cloud.updateSettings({ accentColor: target.color });
+    },
+    [profiles, switchWorkspace, cloud.updateSettings]
+  );
+
+  const handleCreateProfile = useCallback(
+    (input: { name: string; subtitle: string; color: BrowserProfile['color'] }) => {
+      const id = `profile-${Date.now().toString(36)}`;
+      const cleanName = input.name.trim() || 'Hồ sơ mới';
+      const created: BrowserProfile = {
+        id,
+        name: cleanName,
+        subtitle: input.subtitle.trim() || 'Không gian tách cookie riêng',
+        color: input.color,
+        avatarText: getInitials(cleanName),
+        workspaceId: 'work',
+        partition: `persist:kairo-${id}`,
+        createdAtMs: Date.now(),
+      };
+      setProfiles((prev) => [...prev, created]);
+      setActiveProfileId(created.id);
+      cloud.updateSettings({ accentColor: created.color });
+    },
+    [cloud.updateSettings]
+  );
+
+  const handleUpdateProfile = useCallback(
+    (
+      profileId: string,
+      patch: Partial<Pick<BrowserProfile, 'name' | 'subtitle' | 'color'>>
+    ) => {
+      setProfiles((prev) =>
+        prev.map((p) => {
+          if (p.id !== profileId) return p;
+          const nextName = patch.name !== undefined ? patch.name.trim() || p.name : p.name;
+          return {
+            ...p,
+            ...patch,
+            name: nextName,
+            avatarText: patch.name !== undefined ? getInitials(nextName) : p.avatarText,
+          };
+        })
+      );
+      if (profileId === activeProfileId && patch.color) {
+        cloud.updateSettings({ accentColor: patch.color });
+      }
+    },
+    [activeProfileId, cloud.updateSettings]
+  );
+
+  const handleDeleteProfile = useCallback(
+    (profileId: string) => {
+      setProfiles((prev) => {
+        if (prev.length <= 1) return prev;
+        const remaining = prev.filter((p) => p.id !== profileId);
+        if (profileId === activeProfileId && remaining.length > 0) {
+          setActiveProfileId(remaining[0].id);
+        }
+        return remaining;
+      });
+    },
+    [activeProfileId]
+  );
+
+  const handleSaveWindowLabel = useCallback(
+    (nextLabel: string, nextColor: BrowserProfile['color']) => {
+      const cleaned = nextLabel.trim().slice(0, 48);
+      setWindowLabel(cleaned);
+      setWindowLabelColor(nextColor);
+      try {
+        if (cleaned) localStorage.setItem(WINDOW_LABEL_LOCAL_KEY, cleaned);
+        else localStorage.removeItem(WINDOW_LABEL_LOCAL_KEY);
+      } catch {
+        // ignore storage quota
+      }
+    },
+    []
+  );
+
+  const handleOpenNewWindow = useCallback((newWinLabel?: string) => {
+    const desktop = getDesktopBridge();
+    if (desktop?.openNewWindow) {
+      void desktop.openNewWindow(newWinLabel || undefined);
+      return;
+    }
+    if (newWinLabel) {
+      setWindowLabel(newWinLabel.trim().slice(0, 48));
+    }
+  }, []);
 
   const wipeIncognitoTabs = useCallback(() => {
     setTabs((prev) => {
@@ -1089,6 +1634,27 @@ export default function App() {
         setUpdateBannerDismissed(false);
       }
     });
+    const unsubMedia = desktop.onMediaDetected?.((media) => {
+      setDetectedMedia((prev) => {
+        if (prev.some((m) => m.url === media.url)) return prev;
+        return [
+          {
+            id: createSafeId('med'),
+            url: media.url,
+            title: media.title,
+            type: media.type,
+            mime: media.mime,
+            sizeBytes: media.sizeBytes,
+            pageUrl: media.pageUrl,
+            detectedAtMs: Date.now(),
+          },
+          ...prev,
+        ].slice(0, 20);
+      });
+    });
+    const unsubPreview = desktop.onLittlePreview?.((previewUrl) => {
+      setLittlePreviewUrl(previewUrl);
+    });
     void desktop.windowControl?.('isMaximized').then((res) => {
       if (res && typeof res.isMaximized === 'boolean') setIsWindowMaximized(res.isMaximized);
     });
@@ -1100,6 +1666,8 @@ export default function App() {
       unsubTranslate?.();
       unsubMax?.();
       unsubUpdate?.();
+      unsubMedia?.();
+      unsubPreview?.();
     };
   }, [workspaceId, activeTabId, navigateTab]);
 
@@ -1382,6 +1950,284 @@ export default function App() {
     }
   }, [storedPin]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(STARTUP_URLS_LOCAL_KEY, JSON.stringify(startupUrls));
+    } catch {
+      // ignore
+    }
+  }, [startupUrls]);
+
+  useEffect(() => {
+    saveDropShelf(dropShelfItems);
+  }, [dropShelfItems]);
+
+  // Open configured startup URLs once on initial launch when startupBehavior === 'specific'
+  const startupAppliedRef = useRef(false);
+  useEffect(() => {
+    if (startupAppliedRef.current) return;
+    startupAppliedRef.current = true;
+    if (startupBehavior !== 'specific' || startupUrls.length === 0) return;
+    const onlyFreshNewTab =
+      tabs.length === 1 &&
+      (tabs[0].url === 'kairo://newtab' || tabs[0].url === 'veloce://newtab');
+    if (!onlyFreshNewTab) return;
+    const firstTabId = tabs[0].id;
+    void navigateTab(firstTabId, startupUrls[0]);
+    startupUrls.slice(1, 6).forEach((u) => {
+      createNewTab(false, u);
+    });
+  }, [startupBehavior, startupUrls, tabs, navigateTab, createNewTab]);
+
+  const reloadTabRef = useRef<(tabId: string) => void>(() => {});
+
+  // Auto-Refresh & Page Change Watcher 1s heartbeat (only active when at least 1 tab has a timer)
+  const hasActiveAutoRefresh = useMemo(
+    () => Object.values(autoRefreshMap).some((cfg) => cfg && cfg.intervalSec > 0),
+    [autoRefreshMap]
+  );
+
+  useEffect(() => {
+    if (!hasActiveAutoRefresh) return;
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      setAutoRefreshNowMs(now);
+      const dueTabIds: string[] = [];
+      setAutoRefreshMap((prev) => {
+        let changed = false;
+        const next: Record<string, AutoRefreshConfig> = { ...prev };
+        for (const [tId, cfg] of Object.entries(prev)) {
+          if (!cfg || cfg.intervalSec <= 0) continue;
+          if (now >= cfg.nextTickAtMs) {
+            changed = true;
+            next[tId] = { ...cfg, nextTickAtMs: now + cfg.intervalSec * 1000 };
+            dueTabIds.push(tId);
+          }
+        }
+        return changed ? next : prev;
+      });
+      if (dueTabIds.length > 0) {
+        queueMicrotask(() => {
+          dueTabIds.forEach((tId) => reloadTabRef.current(tId));
+        });
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [hasActiveAutoRefresh]);
+
+  const handleSetAutoRefresh = useCallback(
+    (intervalSec: number, watchChanges: boolean) => {
+      setAutoRefreshMap((prev) => {
+        if (intervalSec <= 0) {
+          const copy = { ...prev };
+          delete copy[activeTab.id];
+          return copy;
+        }
+        return {
+          ...prev,
+          [activeTab.id]: {
+            intervalSec,
+            watchChanges,
+            nextTickAtMs: Date.now() + intervalSec * 1000,
+            lastHash: prev[activeTab.id]?.lastHash,
+          },
+        };
+      });
+    },
+    [activeTab.id]
+  );
+
+  const handlePageDigest = useCallback((tabId: string, digest: string) => {
+    setAutoRefreshMap((prev) => {
+      const cfg = prev[tabId];
+      if (!cfg || !cfg.watchChanges) return prev;
+      if (cfg.lastHash && cfg.lastHash !== digest) {
+        playAlertChime();
+        setRoutingToast('Phát hiện thay đổi nội dung mới trên trang đang theo dõi!');
+        setTimeout(() => setRoutingToast(null), 4500);
+      }
+      if (cfg.lastHash === digest) return prev;
+      return { ...prev, [tabId]: { ...cfg, lastHash: digest } };
+    });
+  }, []);
+
+  const handleFormDraft = useCallback(
+    (draft: { url: string; pageTitle: string; fieldLabel: string; text: string }) => {
+      const next = upsertFormDraft({
+        domain: extractDomain(draft.url) || 'web',
+        url: draft.url,
+        pageTitle: draft.pageTitle,
+        fieldLabel: draft.fieldLabel,
+        text: draft.text,
+      });
+      setFormDrafts(next);
+    },
+    []
+  );
+
+  const handleBurnCurrentSite = useCallback(async () => {
+    const url = activeTab.url;
+    if (!/^https?:\/\//i.test(url)) return;
+    const bridge = getDesktopBridge();
+    if (bridge?.burnSite) {
+      await bridge.burnSite(url, activeProfile.partition);
+    }
+    reloadTabRef.current(activeTab.id);
+    setRoutingToast(`Đã đốt sạch cookie & bộ nhớ đệm của ${extractDomain(url)}`);
+    setTimeout(() => setRoutingToast(null), 3000);
+  }, [activeTab.id, activeTab.url, activeProfile.partition]);
+
+  const handleAddDropShelfItem = useCallback(
+    (item: Omit<DropShelfItem, 'id' | 'createdAtMs'>) => {
+      setDropShelfItems((prev) => [
+        { ...item, id: createSafeId('drop'), createdAtMs: Date.now() },
+        ...prev,
+      ]);
+    },
+    []
+  );
+
+  const handlePinTextToDropShelf = useCallback(
+    (text: string, sourceUrl?: string) => {
+      handleAddDropShelfItem({
+        kind: /^https?:\/\//i.test(text.trim()) ? 'link' : 'text',
+        title: text.trim().slice(0, 48),
+        content: text.trim(),
+        sourceUrl,
+        category: 'work',
+      });
+      setRoutingToast('Đã ghim đoạn chọn vào Kệ Kéo-Thả Tạm!');
+      setTimeout(() => setRoutingToast(null), 2200);
+    },
+    [handleAddDropShelfItem]
+  );
+
+  const handleUseCurrentTabsAsStartup = useCallback(() => {
+    const urls = tabs
+      .map((t) => t.url)
+      .filter((u) => /^https?:\/\//i.test(u));
+    const unique = Array.from(new Set(urls));
+    if (unique.length > 0) {
+      setStartupUrls(unique);
+    }
+  }, [tabs]);
+
+  const handleImportBookmarks = useCallback(
+    async (items: Array<{ title: string; url: string }>) => {
+      const existingUrls = new Set(cloud.bookmarks.map((b) => b.url));
+      let added = 0;
+      for (const item of items) {
+        if (existingUrls.has(item.url)) continue;
+        existingUrls.add(item.url);
+        await cloud.addBookmark({
+          title: item.title,
+          url: item.url,
+          folder: 'Đã nhập',
+          isPinned: false,
+        });
+        added += 1;
+      }
+      return added;
+    },
+    [cloud]
+  );
+
+  const handleResetSettings = useCallback(() => {
+    cloud.updateSettings(DEFAULT_SETTINGS);
+    setSearchEngine('google');
+    setStartupBehavior('restore');
+    setMiniAppRailVisible(true);
+  }, [cloud]);
+
+  const handlePrintActivePage = useCallback(() => {
+    if (isElectronDesktop() && /^https?:\/\//i.test(activeTab.url)) {
+      dispatchWebViewCommand(activeTab.id, 'print');
+    } else {
+      window.print();
+    }
+  }, [activeTab.id, activeTab.url]);
+
+  const handleOpenDevTools = useCallback(() => {
+    if (isElectronDesktop() && /^https?:\/\//i.test(activeTab.url)) {
+      dispatchWebViewCommand(activeTab.id, 'devtools');
+    }
+  }, [activeTab.id, activeTab.url]);
+
+  const renderSettingsView = useCallback(
+    () => (
+      <BrowserSettingsView
+        settings={settings}
+        user={cloud.user}
+        syncStatus={cloud.syncStatus}
+        devices={cloud.devices}
+        profiles={profiles}
+        activeProfile={activeProfile}
+        totalAdsBlocked={cloud.totalAdsBlocked}
+        hasPin={Boolean(storedPin)}
+        miniAppRailVisible={miniAppRailVisible}
+        searchEngine={searchEngine}
+        startupBehavior={startupBehavior}
+        startupUrls={startupUrls}
+        initialSection={settingsInitialSection}
+        routingRules={routingRules}
+        onUpdateSettings={cloud.updateSettings}
+        onSetMiniAppRailVisible={setMiniAppRailVisible}
+        onSetSearchEngine={setSearchEngine}
+        onSetStartupBehavior={setStartupBehavior}
+        onSetStartupUrls={setStartupUrls}
+        onUseCurrentTabsAsStartup={handleUseCurrentTabsAsStartup}
+        onImportBookmarks={handleImportBookmarks}
+        onResetSettings={handleResetSettings}
+        onSelectProfile={handleSelectProfile}
+        onCreateProfile={handleCreateProfile}
+        onDeleteProfile={handleDeleteProfile}
+        onUpdateProfileProxy={handleUpdateProfileProxy}
+        onAddRoutingRule={handleAddRoutingRule}
+        onToggleRoutingRule={handleToggleRoutingRule}
+        onDeleteRoutingRule={handleDeleteRoutingRule}
+        onSignInGoogle={cloud.signInWithGoogle}
+        onSwitchGoogleAccount={cloud.switchGoogleAccount}
+        onSignOut={cloud.signOutAccount}
+        onClearHistory={cloud.clearHistory}
+        onTriggerLock={handleTriggerLock}
+        onOpenPasswords={() => setSidePanel('passwords')}
+        onOpenDownloads={() => setDownloadsOpen(true)}
+      />
+    ),
+    [
+      settings,
+      cloud.user,
+      cloud.syncStatus,
+      cloud.devices,
+      cloud.totalAdsBlocked,
+      cloud.updateSettings,
+      cloud.signInWithGoogle,
+      cloud.switchGoogleAccount,
+      cloud.signOutAccount,
+      cloud.clearHistory,
+      profiles,
+      activeProfile,
+      storedPin,
+      miniAppRailVisible,
+      searchEngine,
+      startupBehavior,
+      startupUrls,
+      settingsInitialSection,
+      routingRules,
+      handleUseCurrentTabsAsStartup,
+      handleImportBookmarks,
+      handleResetSettings,
+      handleSelectProfile,
+      handleCreateProfile,
+      handleDeleteProfile,
+      handleUpdateProfileProxy,
+      handleAddRoutingRule,
+      handleToggleRoutingRule,
+      handleDeleteRoutingRule,
+      handleTriggerLock,
+    ]
+  );
+
   const addQuickNote = useCallback(
     (input: { title: string; content: string; sourceUrl?: string; sourceTitle?: string }) => {
       setNotes((prev) => [
@@ -1444,6 +2290,7 @@ export default function App() {
     }
     void navigateTab(tabId, target.url, { pushHistory: false, bypassCache: true });
   };
+  reloadTabRef.current = reloadTab;
 
   // Close tab context menu on any outside click
   useEffect(() => {
@@ -1483,6 +2330,9 @@ export default function App() {
       if (mod && key === 'k') {
         e.preventDefault();
         setPaletteOpen((v) => !v);
+      } else if (mod && key === ',') {
+        e.preventDefault();
+        openSettingsTab();
       } else if (mod && e.shiftKey && key === 't') {
         e.preventDefault();
         reopenClosedTab();
@@ -1504,9 +2354,24 @@ export default function App() {
           e.preventDefault();
           setFindOpen(true);
         }
+      } else if (e.altKey && key === 'v') {
+        e.preventDefault();
+        setSnippetsOpen((v) => !v);
+      } else if (e.altKey && key === 'b') {
+        e.preventDefault();
+        setBossKeyOpen((v) => !v);
       } else if (e.altKey && key === 'l') {
         e.preventDefault();
         handleTriggerLock();
+      } else if (e.shiftKey && e.key === 'Escape') {
+        e.preventDefault();
+        setSidePanel('performance');
+      } else if (mod && !e.shiftKey && key === 'p') {
+        e.preventDefault();
+        handlePrintActivePage();
+      } else if (isDesktopApp && mod && e.shiftKey && key === 'i') {
+        e.preventDefault();
+        handleOpenDevTools();
       } else if (e.altKey && key === 't' && !e.shiftKey) {
         e.preventDefault();
         createNewTab(false);
@@ -1517,7 +2382,16 @@ export default function App() {
         e.preventDefault();
         createNewTab(true);
       } else if (e.key === 'Escape') {
-        if (quickTranslateText) setQuickTranslateText(null);
+        if (quickQr) setQuickQr(null);
+        else if (pageToolsOpen) setPageToolsOpen(false);
+        else if (dropShelfOpen) setDropShelfOpen(false);
+        else if (littlePreviewUrl) setLittlePreviewUrl(null);
+        else if (mediaPopoverOpen) setMediaPopoverOpen(false);
+        else if (snippetsOpen) setSnippetsOpen(false);
+        else if (windowLabelOpen) setWindowLabelOpen(false);
+        else if (profileHubOpen) setProfileHubOpen(false);
+        else if (menuOpen) setMenuOpen(false);
+        else if (quickTranslateText) setQuickTranslateText(null);
         else if (screenshotDataUrl) setScreenshotDataUrl(null);
         else if (downloadsOpen) setDownloadsOpen(false);
         else if (findOpen) setFindOpen(false);
@@ -1531,9 +2405,21 @@ export default function App() {
   }, [
     createNewTab,
     closeTab,
+    openSettingsTab,
     reopenClosedTab,
     handleTriggerLock,
     handleCaptureScreenshot,
+    handlePrintActivePage,
+    handleOpenDevTools,
+    quickQr,
+    pageToolsOpen,
+    dropShelfOpen,
+    littlePreviewUrl,
+    mediaPopoverOpen,
+    snippetsOpen,
+    windowLabelOpen,
+    profileHubOpen,
+    menuOpen,
     paletteOpen,
     focusMode,
     findOpen,
@@ -1739,7 +2625,7 @@ export default function App() {
             isDesktopApp ? 'app-drag' : ''
           } ${chromeTopClass}`}
         >
-          {/* Kairo Brand & Multi-Account Workspace Switcher */}
+          {/* Kairo Brand, Taskbar Window Label & Workspace Switcher */}
           <div className="flex items-center gap-2 shrink-0 pr-2 border-r border-slate-300/60 dark:border-slate-800 app-no-drag">
             <div className="flex items-center gap-1.5 pl-0.5">
               <KairoLogo className="w-5 h-5" />
@@ -1748,9 +2634,28 @@ export default function App() {
               </span>
             </div>
 
+            {/* Clickable Taskbar Window Annotation Tag */}
+            <button
+              type="button"
+              onClick={() => setWindowLabelOpen((v) => !v)}
+              title={
+                windowLabel
+                  ? `Chú thích cửa sổ trên Taskbar: ${windowLabel} (Bấm để sửa)`
+                  : 'Gắn chú thích cho cửa sổ này để dễ phân biệt trên thanh Taskbar'
+              }
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap max-w-[140px] ${
+                windowLabel
+                  ? `${getProfileColorClass(windowLabelColor)} text-white`
+                  : 'text-slate-500 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <Tag className="w-3 h-3 shrink-0" />
+              <span className="truncate">{windowLabel || 'Ghi chú'}</span>
+            </button>
+
             <div
               title="Mỗi không gian tách riêng cookie & tài khoản đăng nhập (Multi-Account Container)"
-              className="hidden md:flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-200/75 dark:bg-slate-900"
+              className="hidden lg:flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-200/75 dark:bg-slate-900"
             >
               {WORKSPACES.map((ws) => (
                 <button
@@ -1979,11 +2884,11 @@ export default function App() {
         </header>
       )}
 
-      {/* 2. NAVIGATION & SMART OMNIBOX TOOLBAR */}
+      {/* 2. ULTRA-COMPACT MODERN NAVIGATION & SMART OMNIBOX TOOLBAR */}
       {!focusMode && (
         <div
-          className={`relative px-3 ${
-            settings.density === 'compact' ? 'py-1.5' : 'py-2'
+          className={`relative px-2.5 ${
+            settings.density === 'compact' ? 'py-1' : 'py-1.5'
           } border-b flex items-center gap-2 ${toolbarClass}`}
         >
           {/* Navigation Controls */}
@@ -1993,7 +2898,7 @@ export default function App() {
               onClick={goBack}
               disabled={!canGoBack}
               title="Quay lại"
-              className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 transition-colors"
+              className="p-1.5 rounded-full text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 transition-colors"
             >
               <ArrowLeft className="w-4 h-4" />
             </button>
@@ -2002,7 +2907,7 @@ export default function App() {
               onClick={goForward}
               disabled={!canGoForward}
               title="Tiến tới"
-              className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 transition-colors"
+              className="p-1.5 rounded-full text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 transition-colors"
             >
               <ArrowRight className="w-4 h-4" />
             </button>
@@ -2010,28 +2915,28 @@ export default function App() {
               type="button"
               onClick={() => reloadTab(activeTab.id)}
               title="Tải lại trang"
-              className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              className="p-1.5 rounded-full text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
             >
-              <RefreshCw className={`w-4 h-4 ${activeTab.isLoading ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-3.5 h-3.5 ${activeTab.isLoading ? 'animate-spin' : ''}`} />
             </button>
             <button
               type="button"
               onClick={() => void navigateTab(activeTab.id, 'kairo://newtab')}
               title="Trang chủ Tab mới"
-              className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors hidden sm:inline-flex"
+              className="p-1.5 rounded-full text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors hidden sm:inline-flex"
             >
-              <Home className="w-4 h-4" />
+              <Home className="w-3.5 h-3.5" />
             </button>
           </div>
 
-          {/* Unified Smart Omnibox with Inline Mode Switcher & Live Autocomplete */}
+          {/* Unified Floating Pill Smart Omnibox */}
           <div className="relative flex-1 min-w-0">
             <form onSubmit={handleAddressSubmit}>
               <div
-                className={`h-9 rounded-xl px-3 flex items-center gap-2 border transition-all ring-2 ring-transparent ${accent.ring} ${
+                className={`h-8.5 rounded-full px-3.5 flex items-center gap-2 border transition-all ring-2 ring-transparent ${accent.ring} ${
                   isIncognitoActive
                     ? 'bg-[#13111C] border-violet-400/25 text-white'
-                    : 'bg-slate-100/90 dark:bg-slate-950 border-slate-200/90 dark:border-slate-800 text-slate-900 dark:text-white'
+                    : 'bg-slate-100/95 dark:bg-slate-950/90 border-slate-200/80 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-900 text-slate-900 dark:text-white'
                 }`}
               >
                 {isIncognitoActive ? (
@@ -2126,6 +3031,21 @@ export default function App() {
                     <>
                       <button
                         type="button"
+                        onClick={() => setMediaPopoverOpen((v) => !v)}
+                        title="Tải Video / MP3 trên trang này (tích hợp sẵn như Cốc Cốc)"
+                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] font-medium transition-colors ${
+                          detectedMedia.length > 0 || /youtube\.com|youtu\.be|tiktok\.com|facebook\.com/i.test(activeTab.url)
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/25'
+                            : 'text-slate-500 hover:text-emerald-600 hover:bg-slate-200/60 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <Clapperboard className="w-3.5 h-3.5" />
+                        {detectedMedia.length > 0 && (
+                          <span className="tabular-nums">{detectedMedia.length}</span>
+                        )}
+                      </button>
+                      <button
+                        type="button"
                         onClick={toggleCurrentBookmark}
                         title={currentBookmark ? 'Bỏ dấu trang' : 'Lưu dấu trang'}
                         className="p-1 rounded-md text-slate-500 hover:text-amber-500 transition-colors"
@@ -2194,73 +3114,13 @@ export default function App() {
             )}
           </div>
 
-          {/* Zoom + Power Actions */}
-          <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
-            {/* Compact Zoom + Force Dark Web + Find-in-Page Controls */}
-            {activePage && !activePage.youtube && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setDarkWeb((v) => !v)}
-                  title={
-                    darkWeb
-                      ? 'Tắt Nền tối cho trang web này'
-                      : 'Bật Nền tối tự động cho mọi trang web (bảo vệ mắt)'
-                  }
-                  className={`p-1.5 rounded-lg transition-colors ${
-                    darkWeb
-                      ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-400'
-                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  <Contrast className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setFindOpen((v) => !v)}
-                  title="Tìm chữ trên trang (Ctrl+F)"
-                  className={`p-1.5 rounded-lg transition-colors hidden sm:inline-flex ${
-                    findOpen
-                      ? accent.softBg
-                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  <Search className="w-4 h-4" />
-                </button>
-                <div className="hidden xl:flex items-center rounded-lg bg-slate-100 dark:bg-slate-800/80 px-1 py-0.5 mr-0.5 text-[11px] tabular-nums">
-                  <button
-                    type="button"
-                    onClick={() => setZoomPercent((z) => Math.max(75, z - 10))}
-                    title="Thu nhỏ"
-                    className="p-1 rounded text-slate-500 hover:text-slate-900 dark:hover:text-white"
-                  >
-                    <Minus className="w-3 h-3" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setZoomPercent(100)}
-                    title="Đặt lại 100%"
-                    className="px-1 font-mono text-slate-700 dark:text-slate-300"
-                  >
-                    {zoomPercent}%
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setZoomPercent((z) => Math.min(150, z + 10))}
-                    title="Phóng to"
-                    className="p-1 rounded text-slate-500 hover:text-slate-900 dark:hover:text-white"
-                  >
-                    <Plus className="w-3 h-3" />
-                  </button>
-                </div>
-              </>
-            )}
-
+          {/* Clean Minimalist Right Actions (5 crisp Chrome/Arc controls instead of 18+ cluttered icons!) */}
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
               onClick={handleToggleSplitView}
               title="Chia đôi màn hình (Split View)"
-              className={`p-1.5 rounded-lg transition-colors hidden md:inline-flex ${
+              className={`p-1.5 rounded-full transition-colors hidden md:inline-flex ${
                 splitTab
                   ? accent.softBg
                   : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -2273,17 +3133,39 @@ export default function App() {
               type="button"
               onClick={() => void handleCaptureScreenshot()}
               disabled={isCapturing}
-              title="Chụp ảnh màn hình nhanh (Ctrl+Shift+S)"
-              className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors"
+              title="Chụp ảnh màn hình & Chú thích Pro (Ctrl+Shift+S)"
+              className="p-1.5 rounded-full text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors hidden sm:inline-flex"
             >
               <Camera className="w-4 h-4" />
             </button>
 
             <button
               type="button"
+              onClick={() => setPageToolsOpen((v) => !v)}
+              title="Công cụ Trang: Tự động F5 · Đốt sạch trang · Mã QR · Khôi phục nháp · Boss Key"
+              className={`relative p-1.5 rounded-full transition-colors inline-flex items-center gap-1 ${
+                pageToolsOpen || Boolean(autoRefreshMap[activeTab.id]?.intervalSec)
+                  ? 'bg-sky-500/15 text-sky-600 dark:text-sky-400 px-2'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Sparkles className="w-4 h-4" />
+              {autoRefreshMap[activeTab.id]?.intervalSec ? (
+                <span className="text-[10px] font-mono font-bold tabular-nums">
+                  {Math.max(
+                    1,
+                    Math.ceil((autoRefreshMap[activeTab.id].nextTickAtMs - autoRefreshNowMs) / 1000)
+                  )}
+                  s
+                </span>
+              ) : null}
+            </button>
+
+            <button
+              type="button"
               onClick={() => setDownloadsOpen((v) => !v)}
-              title="Trình quản lý Tải xuống"
-              className={`relative p-1.5 rounded-lg transition-colors ${
+              title="Tệp tải xuống"
+              className={`relative p-1.5 rounded-full transition-colors ${
                 downloadsOpen || activeDownloadCount > 0
                   ? accent.softBg
                   : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -2297,211 +3179,58 @@ export default function App() {
               )}
             </button>
 
-            <button
-              type="button"
-              onClick={() => setMiniAppRailVisible((v) => !v)}
-              title={
-                miniAppRailVisible
-                  ? 'Ẩn thanh Mini-App bên phải (Zalo, Messenger, ChatGPT)'
-                  : 'Hiện thanh Mini-App bên phải (Zalo, Messenger, ChatGPT)'
-              }
-              className={`p-1.5 rounded-lg transition-colors hidden sm:inline-flex ${
-                miniAppRailVisible
-                  ? accent.softBg
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              <PanelRight className="w-4 h-4" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setFocusMode(true)}
-              title="Chế độ Tập trung toàn màn hình (ESC để thoát)"
-              className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors hidden lg:inline-flex"
-            >
-              <Maximize2 className="w-4 h-4" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setSidePanel(sidePanel === 'reading' ? null : 'reading')}
-              title="Danh sách Đọc sau & Xuất Markdown / PDF"
-              className={`relative p-1.5 rounded-lg transition-colors ${
-                sidePanel === 'reading'
-                  ? accent.softBg
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              <BookMarked className="w-4 h-4" />
-              {readLater.some((r) => !r.isRead) && (
-                <span className="w-1.5 h-1.5 rounded-full bg-blue-500 absolute top-1 right-1" />
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={handleTriggerLock}
-              title={
-                storedPin
-                  ? 'Khóa nhanh trình duyệt bằng mã PIN (Alt+L)'
-                  : 'Thiết lập mã PIN khóa nhanh trình duyệt'
-              }
-              className={`p-1.5 rounded-lg transition-colors ${
-                storedPin
-                  ? 'text-amber-600 dark:text-amber-400 hover:bg-amber-500/10'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              <Lock className="w-4 h-4" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setSidePanel(sidePanel === 'notes' ? null : 'notes')}
-              title="Ghi chú nhanh & Trích dẫn trang"
-              className={`p-1.5 rounded-lg transition-colors ${
-                sidePanel === 'notes'
-                  ? accent.softBg
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              <StickyNote className="w-4 h-4" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setSidePanel(sidePanel === 'passwords' ? null : 'passwords')}
-              title="Trình quản lý mật khẩu mã hóa"
-              className={`p-1.5 rounded-lg transition-colors ${
-                sidePanel === 'passwords'
-                  ? accent.softBg
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              <KeyRound className="w-4 h-4" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setSidePanel(sidePanel === 'sessions' ? null : 'sessions')}
-              title="Lưu & Khôi phục Phiên làm việc (Tab Snapshots)"
-              className={`p-1.5 rounded-lg transition-colors hidden md:inline-flex ${
-                sidePanel === 'sessions'
-                  ? accent.softBg
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              <FolderArchive className="w-4 h-4" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setSidePanel(sidePanel === 'tools' ? null : 'tools')}
-              title="Tiện ích nhanh (Pomodoro, Máy tính, Đổi đơn vị)"
-              className={`p-1.5 rounded-lg transition-colors hidden md:inline-flex ${
-                sidePanel === 'tools'
-                  ? accent.softBg
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              <Wrench className="w-4 h-4" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => cloud.updateSettings({ liteMode: !settings.liteMode })}
-              title={
-                settings.liteMode
-                  ? 'Chế độ Siêu Nhẹ (Lite Mode) đang BẬT — bấm để tắt'
-                  : 'Bật Chế độ Siêu Nhẹ (Lite Mode) tăng tốc tải trang'
-              }
-              className={`p-1.5 rounded-lg transition-colors ${
-                settings.liteMode
-                  ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              <Zap className="w-4 h-4" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setSidePanel(sidePanel === 'performance' ? null : 'performance')}
-              title="Hiệu suất & Tốc độ tải"
-              className={`p-1.5 rounded-lg transition-colors ${
-                sidePanel === 'performance' || settings.batterySaver
-                  ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              <BatteryCharging className="w-4 h-4" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setSidePanel(sidePanel === 'bookmarks' ? null : 'bookmarks')}
-              title="Dấu trang"
-              className={`p-1.5 rounded-lg transition-colors hidden sm:inline-flex ${
-                sidePanel === 'bookmarks'
-                  ? accent.softBg
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              <Bookmark className="w-4 h-4" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setSidePanel(sidePanel === 'history' ? null : 'history')}
-              title="Lịch sử duyệt web"
-              className={`p-1.5 rounded-lg transition-colors hidden sm:inline-flex ${
-                sidePanel === 'history'
-                  ? accent.softBg
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              <Clock className="w-4 h-4" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setSidePanel(sidePanel === 'customize' ? null : 'customize')}
-              title="Tùy biến giao diện"
-              className={`p-1.5 rounded-lg transition-colors ${
-                sidePanel === 'customize'
-                  ? accent.softBg
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              <Palette className="w-4 h-4" />
-            </button>
-
             <InstallAppButton />
 
+            {/* Profile Switcher & Google Account Button */}
             <button
               type="button"
-              onClick={() => setSidePanel(sidePanel === 'sync' ? null : 'sync')}
-              title={cloud.user ? `Đã đồng bộ: ${cloud.user.email}` : 'Đăng nhập đồng bộ đa thiết bị'}
-              className={`ml-0.5 inline-flex items-center gap-1.5 pl-1.5 pr-2.5 py-1 rounded-xl text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                sidePanel === 'sync'
-                  ? accent.softBg
-                  : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200/80 dark:hover:bg-slate-700'
+              onClick={() => {
+                setMenuOpen(false);
+                setProfileHubOpen((v) => !v);
+              }}
+              title={`Hồ sơ: ${activeProfile.name}${cloud.user?.email ? ` (${cloud.user.email})` : ''} — Bấm để chọn hồ sơ hoặc đăng nhập Google`}
+              className={`ml-0.5 inline-flex items-center gap-1.5 pl-1 pr-2.5 py-0.5 rounded-full text-xs font-medium transition-colors whitespace-nowrap shrink-0 border ${
+                profileHubOpen
+                  ? 'border-sky-500/50 bg-sky-500/10 text-sky-700 dark:text-sky-300'
+                  : 'border-slate-200/80 dark:border-slate-800 bg-slate-100/90 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 hover:bg-slate-200/80 dark:hover:bg-slate-700'
               }`}
             >
               {cloud.user?.photoURL ? (
                 <img
                   src={cloud.user.photoURL}
-                  alt={cloud.user.displayName || 'User'}
+                  alt={activeProfile.name}
                   referrerPolicy="no-referrer"
-                  className="w-5 h-5 rounded-full object-cover"
+                  className="w-6 h-6 rounded-full object-cover"
                 />
               ) : (
-                <Cloud className="w-3.5 h-3.5" />
+                <span
+                  className={`w-6 h-6 rounded-full ${getProfileColorClass(
+                    activeProfile.color
+                  )} text-white text-[10px] font-display font-bold flex items-center justify-center`}
+                >
+                  {activeProfile.avatarText || getInitials(activeProfile.name)}
+                </span>
               )}
-              <span className="hidden lg:inline">
-                {cloud.user ? 'Đã đồng bộ' : 'Đồng bộ'}
+              <span className="hidden lg:inline max-w-24 truncate">
+                {activeProfile.name}
               </span>
+            </button>
+
+            {/* Chrome-style Unified Overflow Menu (⋮) */}
+            <button
+              type="button"
+              onClick={() => {
+                setProfileHubOpen(false);
+                setMenuOpen((v) => !v);
+              }}
+              title="Tùy chỉnh và điều khiển Kairo Browser"
+              className={`p-1.5 rounded-full transition-colors ${
+                menuOpen
+                  ? accent.softBg
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <MoreVertical className="w-4 h-4" />
             </button>
           </div>
 
@@ -2754,6 +3483,13 @@ export default function App() {
                         onOpenPasswords={() => setSidePanel('passwords')}
                         onOpenNotes={() => setSidePanel('notes')}
                         onSyncDesktopTab={syncDesktopTabMeta}
+                        onLittlePreview={setLittlePreviewUrl}
+                        onOpenQr={(value, title) => setQuickQr({ value, title })}
+                        onPinToDropShelf={handlePinTextToDropShelf}
+                        onFormDraft={handleFormDraft}
+                        onPageDigest={handlePageDigest}
+                        activePartition={activeProfile.partition}
+                        renderSettingsView={renderSettingsView}
                       />
                     </div>
                   );
@@ -2800,6 +3536,13 @@ export default function App() {
                 onOpenPasswords={() => setSidePanel('passwords')}
                 onOpenNotes={() => setSidePanel('notes')}
                 onSyncDesktopTab={syncDesktopTabMeta}
+                onLittlePreview={setLittlePreviewUrl}
+                onOpenQr={(value, title) => setQuickQr({ value, title })}
+                onPinToDropShelf={handlePinTextToDropShelf}
+                onFormDraft={handleFormDraft}
+                onPageDigest={handlePageDigest}
+                activePartition={activeProfile.partition}
+                renderSettingsView={renderSettingsView}
               />
             )}
           </div>
@@ -2894,6 +3637,13 @@ export default function App() {
                     onOpenPasswords={() => setSidePanel('passwords')}
                     onOpenNotes={() => setSidePanel('notes')}
                     onSyncDesktopTab={syncDesktopTabMeta}
+                    onLittlePreview={setLittlePreviewUrl}
+                    onOpenQr={(value, title) => setQuickQr({ value, title })}
+                    onPinToDropShelf={handlePinTextToDropShelf}
+                    onFormDraft={handleFormDraft}
+                    onPageDigest={handlePageDigest}
+                    activePartition={activeProfile.partition}
+                    renderSettingsView={renderSettingsView}
                   />
                 </div>
               </div>
@@ -2961,8 +3711,11 @@ export default function App() {
           visible={!focusMode && miniAppRailVisible}
           activeApp={activeMiniApp}
           workspaceId={workspaceId}
+          partitionOverride={activeProfile.partition}
           onSelectApp={setActiveMiniApp}
           onOpenNotes={() => setSidePanel(sidePanel === 'notes' ? null : 'notes')}
+          onOpenSnippets={() => setSnippetsOpen(true)}
+          onOpenDropShelf={() => setDropShelfOpen(true)}
           onOpenInTab={(url) => {
             const nextTab = createInitialTab(workspaceId, false);
             setTabs((prev) => [...prev, nextTab]);
@@ -3138,6 +3891,193 @@ export default function App() {
         onClose={() => setQuickTranslateText(null)}
         onSaveToNote={saveSelectionToNote}
       />
+
+      {/* Multi-Profile Switcher & Google Account Hub Popover */}
+      <ProfileHubPopover
+        open={profileHubOpen}
+        profiles={profiles}
+        activeProfile={activeProfile}
+        user={cloud.user}
+        syncStatus={cloud.syncStatus}
+        authError={cloud.authError}
+        hasPin={Boolean(storedPin)}
+        onClose={() => setProfileHubOpen(false)}
+        onSelectProfile={handleSelectProfile}
+        onCreateProfile={handleCreateProfile}
+        onUpdateProfile={handleUpdateProfile}
+        onDeleteProfile={handleDeleteProfile}
+        onSignInGoogle={cloud.signInWithGoogle}
+        onSwitchGoogleAccount={cloud.switchGoogleAccount}
+        onSignOut={cloud.signOutAccount}
+        onOpenSettings={openSettingsTab}
+        onOpenPasswords={() => setSidePanel('passwords')}
+        onOpenIncognito={() => createNewTab(true)}
+        onTriggerLock={handleTriggerLock}
+      />
+
+      {/* Chrome 2026 Grouped Card Browser Menu (⋮) with Nested "Công cụ khác" Submenu */}
+      <BrowserMenuPopover
+        open={menuOpen}
+        zoomPercent={zoomPercent}
+        darkWeb={darkWeb}
+        liteMode={Boolean(settings.liteMode)}
+        verticalTabs={settings.tabLayout === 'vertical'}
+        miniAppRailVisible={miniAppRailVisible}
+        hasUnreadReadLater={readLater.some((r) => !r.isRead)}
+        hasPin={Boolean(storedPin)}
+        detectedMediaCount={detectedMedia.length}
+        dropShelfCount={dropShelfItems.length}
+        activeProfileName={activeProfile.name}
+        activeProfileSignedIn={Boolean(cloud.user)}
+        activeProfilePhotoUrl={cloud.user?.photoURL}
+        activeProfileInitials={activeProfile.avatarText || getInitials(activeProfile.name)}
+        onClose={() => setMenuOpen(false)}
+        onZoomChange={(next) => {
+          const clamped = Math.min(150, Math.max(70, next));
+          setZoomPercent(clamped);
+          if (activeTab.url.startsWith('http')) {
+            const dom = extractDomain(activeTab.url);
+            if (dom) updateSiteRule(dom, { zoomPercent: clamped === 100 ? undefined : clamped });
+          }
+        }}
+        onToggleDarkWeb={() => {
+          const next = !darkWeb;
+          setDarkWeb(next);
+          if (activeTab.url.startsWith('http')) {
+            const dom = extractDomain(activeTab.url);
+            if (dom) updateSiteRule(dom, { darkWeb: next ? true : undefined });
+          }
+        }}
+        onToggleFind={() => setFindOpen((v) => !v)}
+        onToggleFocusMode={() => setFocusMode((v) => !v)}
+        onToggleLiteMode={() => cloud.updateSettings({ liteMode: !settings.liteMode })}
+        onToggleVerticalTabs={() =>
+          cloud.updateSettings({
+            tabLayout: settings.tabLayout === 'vertical' ? 'horizontal' : 'vertical',
+          })
+        }
+        onToggleMiniAppRail={() => setMiniAppRailVisible((v) => !v)}
+        onOpenPanel={(panel) => setSidePanel(sidePanel === panel ? null : panel)}
+        onOpenDownloads={() => setDownloadsOpen(true)}
+        onOpenSettings={openSettingsTab}
+        onOpenNewTab={(incog) => createNewTab(incog)}
+        onOpenWindowLabel={() => setWindowLabelOpen(true)}
+        onOpenNewWindow={() => handleOpenNewWindow()}
+        onOpenMediaDownloader={() => setMediaPopoverOpen(true)}
+        onOpenSnippetsVault={() => setSnippetsOpen(true)}
+        onOpenDropShelf={() => setDropShelfOpen(true)}
+        onOpenPageTools={() => setPageToolsOpen(true)}
+        onOpenProfileHub={() => setProfileHubOpen(true)}
+        onOpenCommandPalette={() => setPaletteOpen(true)}
+        onCaptureScreenshot={() => void handleCaptureScreenshot()}
+        onPrintPage={handlePrintActivePage}
+        onOpenDevTools={isElectronDesktop() ? handleOpenDevTools : undefined}
+        onTriggerBossKey={() => setBossKeyOpen(true)}
+        windowLabel={windowLabel}
+        onTriggerLock={handleTriggerLock}
+      />
+
+      {/* Taskbar Window Annotation & Multi-Window Popover */}
+      <WindowLabelPopover
+        open={windowLabelOpen}
+        label={windowLabel}
+        color={windowLabelColor}
+        isDesktop={isElectronDesktop()}
+        onClose={() => setWindowLabelOpen(false)}
+        onSave={handleSaveWindowLabel}
+        onOpenNewWindow={handleOpenNewWindow}
+      />
+
+      {/* Built-in Media Sniffer & Downloader (Video / MP3) */}
+      <MediaDownloaderPopover
+        open={mediaPopoverOpen}
+        activeUrl={activeTab.url}
+        activeTitle={activeTab.title}
+        activePartition={activeProfile.partition}
+        detectedMedia={detectedMedia}
+        onClose={() => setMediaPopoverOpen(false)}
+        onOpenPip={setPipVideo}
+        onClearDetected={() => setDetectedMedia([])}
+      />
+
+      {/* Page Tools Hub: Auto-Refresh & Watcher, 1-Click Site Burner, Clean Link, QR, Boss Key, Form Recovery */}
+      <PageToolsPopover
+        open={pageToolsOpen}
+        pageUrl={activeTab.url}
+        pageTitle={activeTab.title}
+        autoRefresh={autoRefreshMap[activeTab.id]}
+        formDrafts={formDrafts}
+        onClose={() => setPageToolsOpen(false)}
+        onSetAutoRefresh={handleSetAutoRefresh}
+        onBurnCurrentSite={handleBurnCurrentSite}
+        onOpenQr={(url) => setQuickQr({ value: url, title: activeTab.title || 'Mã QR trang hiện tại' })}
+        onTriggerBossKey={() => setBossKeyOpen(true)}
+        onPasteDraft={(text) => {
+          handleInsertSnippetIntoPage(text);
+          setPageToolsOpen(false);
+        }}
+        onDeleteDraft={(id) => {
+          const next = formDrafts.filter((d) => d.id !== id);
+          setFormDrafts(next);
+          saveFormDrafts(next);
+        }}
+        onClearDrafts={() => {
+          setFormDrafts([]);
+          saveFormDrafts([]);
+        }}
+      />
+
+      {/* Drop Shelf / Pinboard Drawer */}
+      <DropShelfModal
+        open={dropShelfOpen}
+        items={dropShelfItems}
+        currentPageUrl={activeTab.url}
+        currentPageTitle={activeTab.title}
+        onClose={() => setDropShelfOpen(false)}
+        onAddItem={handleAddDropShelfItem}
+        onRemoveItem={(id) => setDropShelfItems((prev) => prev.filter((i) => i.id !== id))}
+        onClearAll={() => setDropShelfItems([])}
+        onOpenUrl={(url) => createNewTab(false, url)}
+      />
+
+      {/* Offline Client-Side QR Code Generator & Clean URL Modal */}
+      <QuickQrModal
+        value={quickQr?.value || null}
+        title={quickQr?.title}
+        onClose={() => setQuickQr(null)}
+      />
+
+      {/* Boss Key Instant Neutral Decoy Screen (Alt+B) */}
+      <BossKeyOverlay open={bossKeyOpen} onExit={() => setBossKeyOpen(false)} />
+
+      {/* Arc-Style Shift+Click / Right-Click Little Preview */}
+      <LittlePreviewModal
+        url={littlePreviewUrl}
+        activePartition={activeProfile.partition}
+        onClose={() => setLittlePreviewUrl(null)}
+        onOpenInNewTab={(url) => createNewTab(false, url)}
+      />
+
+      {/* Clipboard History & Reusable Snippets Vault (Alt+V) */}
+      <SnippetsVaultModal
+        open={snippetsOpen}
+        snippets={snippets}
+        clipboardHistory={clipboardHistory}
+        onClose={() => setSnippetsOpen(false)}
+        onAddSnippet={handleAddSnippet}
+        onDeleteSnippet={handleDeleteSnippet}
+        onClearClipboardHistory={() => setClipboardHistory([])}
+        onCaptureClipboardNow={handleCaptureClipboardNow}
+        onInsertIntoPage={handleInsertSnippetIntoPage}
+      />
+
+      {/* Subtle Auto-Routing / Watcher / Burner Toast */}
+      {routingToast && (
+        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 px-4 py-2 rounded-full bg-slate-900/95 text-white border border-slate-700 shadow-xl text-xs font-medium">
+          <Route className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+          <span>{routingToast}</span>
+        </div>
+      )}
 
       <OfflineIndicator />
     </div>

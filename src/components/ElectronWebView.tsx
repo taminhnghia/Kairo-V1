@@ -7,6 +7,7 @@ interface ElectronWebViewProps {
   tabId: string;
   url: string;
   workspaceId: WorkspaceId;
+  partitionOverride?: string;
   isIncognito: boolean;
   isPrimary: boolean;
   zoomPercent: number;
@@ -25,6 +26,9 @@ interface ElectronWebViewProps {
       canGoForward?: boolean;
     }
   ) => void;
+  onLittlePreview?: (url: string) => void;
+  onFormDraft?: (draft: { url: string; pageTitle: string; fieldLabel: string; text: string }) => void;
+  onPageDigest?: (tabId: string, digest: string) => void;
 }
 
 const DARK_WEB_CSS = `
@@ -306,6 +310,7 @@ export const ElectronWebView: React.FC<ElectronWebViewProps> = ({
   tabId,
   url,
   workspaceId,
+  partitionOverride,
   isIncognito,
   isPrimary,
   zoomPercent,
@@ -314,6 +319,9 @@ export const ElectronWebView: React.FC<ElectronWebViewProps> = ({
   findOpen,
   onCloseFind,
   onSyncMeta,
+  onLittlePreview,
+  onFormDraft,
+  onPageDigest,
 }) => {
   const webviewRef = useRef<ElectronWebViewElement | null>(null);
   const darkCssKeyRef = useRef<string | null>(null);
@@ -321,6 +329,9 @@ export const ElectronWebView: React.FC<ElectronWebViewProps> = ({
   const initialUrlRef = useRef<string>(url);
   const lastLoadedUrlRef = useRef<string>(url);
   const onSyncMetaRef = useRef(onSyncMeta);
+  const onLittlePreviewRef = useRef(onLittlePreview);
+  const onFormDraftRef = useRef(onFormDraft);
+  const onPageDigestRef = useRef(onPageDigest);
   const zoomPercentRef = useRef(zoomPercent);
   const adBlockLevelRef = useRef(adBlockLevel);
   const findInputRef = useRef<HTMLInputElement | null>(null);
@@ -333,6 +344,9 @@ export const ElectronWebView: React.FC<ElectronWebViewProps> = ({
   const [findMatches, setFindMatches] = useState({ active: 0, total: 0 });
 
   onSyncMetaRef.current = onSyncMeta;
+  onLittlePreviewRef.current = onLittlePreview;
+  onFormDraftRef.current = onFormDraft;
+  onPageDigestRef.current = onPageDigest;
   zoomPercentRef.current = zoomPercent;
   adBlockLevelRef.current = adBlockLevel;
 
@@ -377,6 +391,50 @@ export const ElectronWebView: React.FC<ElectronWebViewProps> = ({
       setIsReady(true);
       try {
         wv.setZoomFactor(zoomPercentRef.current / 100);
+        // Shift + Click Little Preview + Safe Auto Form Recovery (strictly excludes passwords & sensitive fields)
+        wv.executeJavaScript(
+          `(function(){
+            if (!window.__kairoLittlePreviewBound) {
+              window.__kairoLittlePreviewBound = true;
+              document.addEventListener('click', function(ev) {
+                if (!ev.shiftKey || ev.defaultPrevented) return;
+                var el = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
+                if (!el || !el.href || !/^https?:\\/\\//i.test(el.href)) return;
+                ev.preventDefault();
+                ev.stopPropagation();
+                console.log('__KAIRO_LITTLE_PREVIEW__:' + el.href);
+              }, true);
+            }
+            if (!window.__kairoFormRecoveryBound) {
+              window.__kairoFormRecoveryBound = true;
+              var timer = null;
+              var SENSITIVE_RE = /pass|pwd|secret|token|otp|cvv|cvc|card|pin|ssn|auth/i;
+              document.addEventListener('input', function(ev) {
+                var t = ev.target;
+                if (!t) return;
+                var tag = (t.tagName || '').toUpperCase();
+                var isEditable = tag === 'TEXTAREA' || (tag === 'INPUT' && (!t.type || t.type === 'text' || t.type === 'search')) || t.isContentEditable;
+                if (!isEditable) return;
+                var hint = (t.name || '') + ' ' + (t.id || '') + ' ' + (t.autocomplete || '') + ' ' + (t.placeholder || '');
+                if (SENSITIVE_RE.test(hint)) return;
+                var val = t.isContentEditable ? (t.innerText || '') : (t.value || '');
+                val = val.trim();
+                if (val.length < 24 || val.length > 5000) return;
+                clearTimeout(timer);
+                timer = setTimeout(function() {
+                  var label = (t.getAttribute('aria-label') || t.placeholder || t.name || 'Ô nhập liệu').slice(0, 40);
+                  console.log('__KAIRO_FORM_DRAFT__:' + JSON.stringify({
+                    url: location.href,
+                    pageTitle: document.title || location.hostname,
+                    fieldLabel: label,
+                    text: val.slice(0, 2000)
+                  }));
+                }, 900);
+              }, true);
+            }
+          })();`,
+          false
+        ).catch(() => {});
       } catch {
         // ignore
       }
@@ -395,6 +453,19 @@ export const ElectronWebView: React.FC<ElectronWebViewProps> = ({
       try {
         const current = wv.getURL();
         if (current) lastLoadedUrlRef.current = current;
+        // Emit lightweight page text fingerprint for Auto-Refresh Page Change Watcher
+        if (onPageDigestRef.current) {
+          wv.executeJavaScript(
+            `(function(){
+              var txt = (document.body && document.body.innerText ? document.body.innerText : '').replace(/\\s+/g, ' ').trim();
+              var sample = txt.slice(0, 1500) + '|' + txt.length;
+              var hash = 0;
+              for (var i = 0; i < sample.length; i++) { hash = ((hash << 5) - hash + sample.charCodeAt(i)) | 0; }
+              console.log('__KAIRO_PAGE_DIGEST__:' + String(hash));
+            })();`,
+            false
+          ).catch(() => {});
+        }
         onSyncMetaRef.current?.(tabId, {
           isLoading: false,
           url: current || undefined,
@@ -458,6 +529,39 @@ export const ElectronWebView: React.FC<ElectronWebViewProps> = ({
       }
     };
 
+    const handleConsoleMessage = (event: Event) => {
+      const msg = (event as Event & { message?: string }).message;
+      if (typeof msg !== 'string') return;
+      if (msg.startsWith('__KAIRO_LITTLE_PREVIEW__:')) {
+        const previewUrl = msg.slice('__KAIRO_LITTLE_PREVIEW__:'.length).trim();
+        if (/^https?:\/\//i.test(previewUrl)) {
+          onLittlePreviewRef.current?.(previewUrl);
+        }
+      } else if (msg.startsWith('__KAIRO_FORM_DRAFT__:')) {
+        try {
+          const parsed = JSON.parse(msg.slice('__KAIRO_FORM_DRAFT__:'.length)) as {
+            url?: string;
+            pageTitle?: string;
+            fieldLabel?: string;
+            text?: string;
+          };
+          if (parsed.url && parsed.text && parsed.fieldLabel) {
+            onFormDraftRef.current?.({
+              url: parsed.url,
+              pageTitle: parsed.pageTitle || parsed.url,
+              fieldLabel: parsed.fieldLabel,
+              text: parsed.text,
+            });
+          }
+        } catch {
+          // ignore malformed draft payload
+        }
+      } else if (msg.startsWith('__KAIRO_PAGE_DIGEST__:')) {
+        const digest = msg.slice('__KAIRO_PAGE_DIGEST__:'.length).trim();
+        if (digest) onPageDigestRef.current?.(tabId, digest);
+      }
+    };
+
     wv.addEventListener('dom-ready', handleDomReady);
     wv.addEventListener('did-start-loading', handleStartLoading);
     wv.addEventListener('did-stop-loading', handleStopLoading);
@@ -467,6 +571,7 @@ export const ElectronWebView: React.FC<ElectronWebViewProps> = ({
     wv.addEventListener('page-title-updated', handleTitle);
     wv.addEventListener('page-favicon-updated', handleFavicon);
     wv.addEventListener('found-in-page', handleFoundInPage);
+    wv.addEventListener('console-message', handleConsoleMessage);
 
     return () => {
       wv.removeEventListener('dom-ready', handleDomReady);
@@ -478,6 +583,7 @@ export const ElectronWebView: React.FC<ElectronWebViewProps> = ({
       wv.removeEventListener('page-title-updated', handleTitle);
       wv.removeEventListener('page-favicon-updated', handleFavicon);
       wv.removeEventListener('found-in-page', handleFoundInPage);
+      wv.removeEventListener('console-message', handleConsoleMessage);
     };
   }, [tabId]);
 
@@ -500,10 +606,12 @@ export const ElectronWebView: React.FC<ElectronWebViewProps> = ({
     }
   }, [adBlockLevel, isReady]);
 
-  // Listen to Back / Forward / Reload commands from Kairo's top toolbar
+  // Listen to Back / Forward / Reload / InsertText commands from Kairo's top toolbar & Snippets Vault
   useEffect(() => {
     const onCommand = (event: Event) => {
-      const detail = (event as CustomEvent<{ tabId: string; command: WebViewCommand }>).detail;
+      const detail = (
+        event as CustomEvent<{ tabId: string; command: WebViewCommand; payload?: string }>
+      ).detail;
       if (!detail || detail.tabId !== tabId || !webviewRef.current) return;
       const wv = webviewRef.current;
       try {
@@ -512,6 +620,34 @@ export const ElectronWebView: React.FC<ElectronWebViewProps> = ({
         else if (detail.command === 'reload') {
           setLoadError(null);
           wv.reload();
+        } else if (detail.command === 'insertText' && typeof detail.payload === 'string') {
+          const safeTextJson = JSON.stringify(detail.payload);
+          wv.executeJavaScript(
+            `(function(txt){
+              var el = document.activeElement;
+              if (!el) return false;
+              if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+                var start = el.selectionStart || 0;
+                var end = el.selectionEnd || 0;
+                var val = el.value || '';
+                el.value = val.slice(0, start) + txt + val.slice(end);
+                el.selectionStart = el.selectionEnd = start + txt.length;
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                return true;
+              }
+              if (el.isContentEditable) {
+                document.execCommand('insertText', false, txt);
+                return true;
+              }
+              return false;
+            })(${safeTextJson});`,
+            true
+          ).catch(() => {});
+        } else if (detail.command === 'print') {
+          if (typeof wv.print === 'function') wv.print();
+          else wv.executeJavaScript('window.print();', true).catch(() => {});
+        } else if (detail.command === 'devtools') {
+          if (typeof wv.openDevTools === 'function') wv.openDevTools();
         }
       } catch {
         // ignore if webview not yet attached
@@ -716,7 +852,9 @@ export const ElectronWebView: React.FC<ElectronWebViewProps> = ({
       {React.createElement('webview', {
         ref: webviewRef,
         src: initialUrlRef.current,
-        partition: isIncognito ? 'kairo-incognito' : `persist:kairo-${workspaceId || 'personal'}`,
+        partition: isIncognito
+          ? 'kairo-incognito'
+          : partitionOverride || `persist:kairo-${workspaceId || 'personal'}`,
         allowpopups: 'true',
         webpreferences: 'nativeWindowOpen=yes',
         className: 'flex w-full h-full border-0',

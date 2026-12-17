@@ -2,15 +2,16 @@ import React, { useState } from 'react';
 import {
   Check,
   Copy,
-  Download,
   Laptop,
   Monitor,
+  MonitorDown,
   Share,
   Smartphone,
   WifiOff,
   X,
 } from 'lucide-react';
 import { useOnlineStatus, usePWAInstall } from '../hooks/usePWAInstall';
+import { isElectronDesktop } from '../lib/desktopBridge';
 
 type PlatformTab = 'ios' | 'windows' | 'macos';
 
@@ -27,7 +28,7 @@ export const InstallAppButton: React.FC = () => {
   });
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  if (isInstalled) {
+  if (isInstalled || isElectronDesktop()) {
     return null;
   }
 
@@ -42,10 +43,10 @@ export const InstallAppButton: React.FC = () => {
       <button
         type="button"
         onClick={() => setOpen(true)}
-        title="Cài đặt Kairo Browser cho iOS, macOS & Windows"
-        className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
+        title="Cài đặt ứng dụng Kairo cho Windows, macOS & iOS"
+        className="p-1.5 rounded-full text-sky-600 dark:text-sky-400 hover:bg-sky-500/10 transition-colors shrink-0"
       >
-        <Download className="w-4 h-4" />
+        <MonitorDown className="w-4 h-4" />
       </button>
 
       {open && (

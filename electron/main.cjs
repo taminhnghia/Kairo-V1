@@ -188,6 +188,7 @@ self.addEventListener('activate', (e) => e.waitUntil(self.registration.unregiste
 `;
 
 let mainWindow = null;
+let lastResolvedStartUrl = KAIRO_DEV_URL;
 let serverProcess = null;
 let embeddedServer = null;
 let embeddedFallbackUrl = null;
@@ -203,6 +204,64 @@ let latestReleaseFallbackUrl = null;
 const activeDownloads = new Map();
 // Session -> Partition name map so popups preserve their exact workspace cookie container
 const sessionPartitionMap = new WeakMap();
+// Per-profile proxy credentials keyed by partition name
+const partitionProxyAuth = new Map();
+// Dedupe recently sniffed media URLs
+const recentSniffedMedia = new Map();
+
+function getExtensionsStorePath() {
+  return path.join(app.getPath('userData'), 'kairo-extensions.json');
+}
+
+function readSavedExtensionPaths() {
+  try {
+    const file = getExtensionsStorePath();
+    if (!fs.existsSync(file)) return [];
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return Array.isArray(parsed) ? parsed.filter((p) => typeof p === 'string' && fs.existsSync(p)) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeSavedExtensionPaths(paths) {
+  try {
+    const unique = Array.from(new Set(paths.filter((p) => typeof p === 'string' && p.trim())));
+    fs.writeFileSync(getExtensionsStorePath(), JSON.stringify(unique, null, 2), 'utf8');
+  } catch {
+    // ignore disk errors
+  }
+}
+
+async function loadSavedExtensionsIntoSession(ses) {
+  const paths = readSavedExtensionPaths();
+  for (const extPath of paths) {
+    try {
+      if (fs.existsSync(path.join(extPath, 'manifest.json'))) {
+        await ses.loadExtension(extPath, { allowFileAccess: true });
+      }
+    } catch {
+      // ignore incompatible extension
+    }
+  }
+}
+
+function getAllActiveProfileSessions() {
+  const seen = new Set();
+  const list = [];
+  for (const part of WORKSPACE_PARTITIONS) {
+    const s = session.fromPartition(part);
+    if (!seen.has(s)) {
+      seen.add(s);
+      list.push(s);
+    }
+  }
+  if (!seen.has(session.defaultSession)) {
+    seen.add(session.defaultSession);
+    list.push(session.defaultSession);
+  }
+  return list;
+}
 
 function sendToMain(channel, payload) {
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -221,8 +280,11 @@ function flushBlockedCounter() {
   });
 }
 
-function resolveWorkspacePartition(workspaceId, isIncognito) {
+function resolveWorkspacePartition(workspaceId, isIncognito, explicitPartition) {
   if (isIncognito) return 'kairo-incognito';
+  if (typeof explicitPartition === 'string' && /^persist:kairo-[a-z0-9_-]{1,48}$/i.test(explicitPartition)) {
+    return explicitPartition;
+  }
   if (workspaceId === 'work') return 'persist:kairo-work';
   if (workspaceId === 'research') return 'persist:kairo-research';
   if (workspaceId === 'personal') return 'persist:kairo-personal';
@@ -319,6 +381,8 @@ function configureSession(ses, partitionName) {
   if (partitionName) {
     sessionPartitionMap.set(ses, partitionName);
   }
+  if (ses.__kairoConfigured) return;
+  ses.__kairoConfigured = true;
   ses.setUserAgent(CHROME_UA);
   attachDownloadManager(ses);
 
@@ -371,6 +435,61 @@ function configureSession(ses, partitionName) {
       }
     }
     callback({ requestHeaders: headers });
+  });
+
+  // Built-in Media Sniffer: detects real video/audio streams (MP4, WebM, MP3, M4A, M3U8) like Cốc Cốc!
+  ses.webRequest.onHeadersReceived({ urls: ['http://*/*', 'https://*/*'] }, (details, callback) => {
+    try {
+      const url = details.url || '';
+      if (url && !isUrlBlockedByAdShield(url, details.referrer)) {
+        const headers = details.responseHeaders || {};
+        let contentType = '';
+        let contentLength = 0;
+        for (const [k, v] of Object.entries(headers)) {
+          const lk = k.toLowerCase();
+          if (lk === 'content-type') contentType = Array.isArray(v) ? v[0] || '' : String(v || '');
+          if (lk === 'content-length') contentLength = parseInt(Array.isArray(v) ? v[0] : String(v), 10) || 0;
+        }
+        const ctLower = contentType.toLowerCase();
+        const urlLower = url.toLowerCase();
+        const isVideoMime = ctLower.startsWith('video/') || /\.(mp4|webm|m4v|mov)(\?|$)/.test(urlLower);
+        const isAudioMime = ctLower.startsWith('audio/') || /\.(mp3|m4a|ogg|wav|flac)(\?|$)/.test(urlLower);
+        const isHlsStream =
+          ctLower.includes('mpegurl') ||
+          ctLower.includes('dash+xml') ||
+          /\.(m3u8|mpd)(\?|$)/.test(urlLower);
+
+        if ((isVideoMime || isAudioMime || isHlsStream) && (contentLength === 0 || contentLength > 30_000)) {
+          const now = Date.now();
+          const last = recentSniffedMedia.get(url) || 0;
+          if (now - last > 8000) {
+            recentSniffedMedia.set(url, now);
+            if (recentSniffedMedia.size > 120) {
+              const firstKey = recentSniffedMedia.keys().next().value;
+              if (firstKey) recentSniffedMedia.delete(firstKey);
+            }
+            let filename = 'media';
+            try {
+              const parsed = new URL(url);
+              filename = decodeURIComponent(parsed.pathname.split('/').pop() || 'media').slice(0, 80);
+            } catch {
+              // ignore
+            }
+            sendToMain('kairo:media-detected', {
+              url,
+              title: filename || 'Media Stream',
+              type: isHlsStream ? 'stream' : isAudioMime ? 'audio' : 'video',
+              mime: ctLower.split(';')[0] || undefined,
+              sizeBytes: contentLength || undefined,
+              pageUrl: details.referrer || undefined,
+            });
+          }
+        }
+      }
+    } catch {
+      // ignore sniffer errors
+    }
+    callback({ cancel: false });
   });
 }
 
@@ -688,20 +807,20 @@ function isAllowedHostShellUrl(rawUrl) {
   }
 }
 
-function createMainWindow(startUrl) {
+function createMainWindow(startUrl, options = {}) {
   const winIconPath = path.join(__dirname, 'icon.ico');
   const pngIconPath = path.join(__dirname, 'icon.png');
   const iconPath =
     process.platform === 'win32' && fs.existsSync(winIconPath) ? winIconPath : pngIconPath;
 
   const isMac = process.platform === 'darwin';
-  mainWindow = new BrowserWindow({
+  const win = new BrowserWindow({
     width: 1440,
     height: 900,
     minWidth: 960,
     minHeight: 620,
     show: false,
-    title: 'Kairo Browser',
+    title: options.label ? `[${options.label}] — Kairo Browser` : 'Kairo Browser',
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
     backgroundColor: '#0B1120',
     // Frameless Chrome/Arc-style unified titlebar!
@@ -718,27 +837,38 @@ function createMainWindow(startUrl) {
     },
   });
 
-  mainWindow.once('ready-to-show', () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.show();
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    mainWindow = win;
+  }
+
+  win.once('ready-to-show', () => {
+    if (!win.isDestroyed()) {
+      win.show();
     }
   });
 
-  mainWindow.on('maximize', () => sendToMain('kairo:window-maximized', true));
-  mainWindow.on('unmaximize', () => sendToMain('kairo:window-maximized', false));
+  win.on('maximize', () => {
+    if (!win.isDestroyed()) win.webContents.send('kairo:window-maximized', true);
+  });
+  win.on('unmaximize', () => {
+    if (!win.isDestroyed()) win.webContents.send('kairo:window-maximized', false);
+  });
+  win.on('focus', () => {
+    mainWindow = win;
+  });
 
   // Keep the privileged host window locked strictly to Kairo's own UI origin
-  mainWindow.webContents.on('will-navigate', (event, navUrl) => {
+  win.webContents.on('will-navigate', (event, navUrl) => {
     if (!isAllowedHostShellUrl(navUrl)) {
       event.preventDefault();
-      if (/^https?:\/\//i.test(navUrl)) {
-        sendToMain('kairo:open-tab', navUrl);
+      if (/^https?:\/\//i.test(navUrl) && !win.isDestroyed()) {
+        win.webContents.send('kairo:open-tab', navUrl);
       }
     }
   });
 
   // Seamless automatic fallback to bundled offline UI if Live OTA host fails to load
-  mainWindow.webContents.on('did-fail-load', async (_e, errorCode, _desc, validatedUrl, isMainFrame) => {
+  win.webContents.on('did-fail-load', async (_e, errorCode, _desc, validatedUrl, isMainFrame) => {
     if (!isMainFrame || errorCode === -3) return;
     if (validatedUrl && validatedUrl.startsWith(KAIRO_LIVE_URL)) {
       const bundledDist = path.join(__dirname, 'dist');
@@ -746,8 +876,8 @@ function createMainWindow(startUrl) {
         try {
           activeUiMode = 'local-offline';
           const fallbackUrl = await startEmbeddedDistServer(bundledDist);
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.loadURL(fallbackUrl);
+          if (!win.isDestroyed()) {
+            win.loadURL(fallbackUrl);
           }
         } catch {
           // ignore
@@ -756,12 +886,20 @@ function createMainWindow(startUrl) {
     }
   });
 
-  mainWindow.webContents.setUserAgent(CHROME_UA);
-  mainWindow.loadURL(startUrl);
+  win.webContents.setUserAgent(CHROME_UA);
+  const loadTarget =
+    options.label && startUrl
+      ? `${startUrl}${startUrl.includes('?') ? '&' : '?'}winLabel=${encodeURIComponent(options.label)}`
+      : startUrl;
+  win.loadURL(loadTarget);
 
-  mainWindow.on('closed', () => {
-    mainWindow = null;
+  win.on('closed', () => {
+    if (mainWindow === win) {
+      const remaining = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed());
+      mainWindow = remaining || null;
+    }
   });
+  return win;
 }
 
 function isOAuthOrPopupUrl(rawUrl) {
@@ -823,6 +961,10 @@ app.on('web-contents-created', (_event, contents) => {
 
       if (params.linkURL && /^https?:\/\//i.test(params.linkURL)) {
         template.push(
+          {
+            label: 'Xem trước nhanh (Little Preview)',
+            click: () => sendToMain('kairo:little-preview', params.linkURL),
+          },
           {
             label: 'Mở liên kết trong tab mới',
             click: () => sendToMain('kairo:open-tab', params.linkURL),
@@ -928,17 +1070,52 @@ ipcMain.handle('kairo:get-info', () => ({
   frameless: true,
 }));
 
-ipcMain.handle('kairo:window-control', (_event, action) => {
-  if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, isMaximized: false };
+ipcMain.handle('kairo:window-control', (event, action) => {
+  const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+  if (!win || win.isDestroyed()) return { ok: false, isMaximized: false };
   if (action === 'minimize') {
-    mainWindow.minimize();
+    win.minimize();
   } else if (action === 'maximize') {
-    if (mainWindow.isMaximized()) mainWindow.unmaximize();
-    else mainWindow.maximize();
+    if (win.isMaximized()) win.unmaximize();
+    else win.maximize();
   } else if (action === 'close') {
-    mainWindow.close();
+    win.close();
   }
-  return { ok: true, isMaximized: mainWindow.isMaximized() };
+  return { ok: true, isMaximized: win.isMaximized() };
+});
+
+// Taskbar Window Annotation: custom window title + Windows Taskbar colored overlay badge!
+ipcMain.handle('kairo:set-window-meta', (event, payload) => {
+  const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+  if (!win || win.isDestroyed()) return { ok: false };
+  try {
+    const { title, label, badgeDataUrl } = payload || {};
+    if (typeof title === 'string' && title.trim()) {
+      win.setTitle(title.trim().slice(0, 120));
+    }
+    if (process.platform === 'win32' && typeof win.setOverlayIcon === 'function') {
+      if (typeof badgeDataUrl === 'string' && badgeDataUrl.startsWith('data:image/')) {
+        const overlay = nativeImage.createFromDataURL(badgeDataUrl);
+        win.setOverlayIcon(overlay, typeof label === 'string' ? label.slice(0, 60) : 'Kairo');
+      } else {
+        win.setOverlayIcon(null, '');
+      }
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  }
+});
+
+// Open a brand-new independent Kairo Browser window (optionally pre-labeled for Taskbar!)
+ipcMain.handle('kairo:new-window', (_event, payload) => {
+  try {
+    const label = typeof payload?.label === 'string' ? payload.label.trim().slice(0, 48) : '';
+    createMainWindow(lastResolvedStartUrl, { label });
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  }
 });
 
 ipcMain.handle('kairo:reload-live-ui', async () => {
@@ -1022,6 +1199,245 @@ ipcMain.handle('kairo:download-action', async (_event, payload) => {
     return { ok: false };
   } catch {
     return { ok: false };
+  }
+});
+
+// Direct URL download trigger (used by Built-in Media Downloader)
+ipcMain.handle('kairo:download-url', (_event, payload) => {
+  const url = typeof payload === 'string' ? payload : payload?.url;
+  const partition = typeof payload === 'object' ? payload?.partition : undefined;
+  if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) return { ok: false };
+  try {
+    if (partition && /^persist:kairo-[a-z0-9_-]{1,48}$/i.test(partition)) {
+      const ses = session.fromPartition(partition);
+      attachDownloadManager(ses);
+      ses.downloadURL(url);
+      return { ok: true };
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.downloadURL(url);
+      return { ok: true };
+    }
+    return { ok: false };
+  } catch {
+    return { ok: false };
+  }
+});
+
+// Per-Profile Proxy Manager (HTTP / HTTPS / SOCKS5 with optional authentication)
+ipcMain.handle('kairo:set-profile-proxy', async (_event, payload) => {
+  try {
+    const partition = payload?.partition;
+    if (typeof partition !== 'string' || !/^persist:kairo-[a-z0-9_-]{1,48}$/i.test(partition)) {
+      return { ok: false, error: 'Phân vùng hồ sơ không hợp lệ.' };
+    }
+    const ses = session.fromPartition(partition);
+    const proxy = payload?.proxy;
+
+    if (!proxy || !proxy.enabled || !proxy.host || !proxy.port) {
+      partitionProxyAuth.delete(partition);
+      await ses.setProxy({ mode: 'direct' });
+      return { ok: true, mode: 'direct' };
+    }
+
+    const protocol = proxy.protocol === 'socks5' || proxy.protocol === 'https' ? proxy.protocol : 'http';
+    const host = String(proxy.host).trim();
+    const port = String(proxy.port).trim();
+    if (!/^[a-z0-9.-]+$/i.test(host) || !/^\d{1,5}$/.test(port)) {
+      return { ok: false, error: 'Host hoặc Port Proxy không hợp lệ.' };
+    }
+
+    const proxyRules = `${protocol}://${host}:${port}`;
+    const bypass =
+      typeof proxy.bypassList === 'string' && proxy.bypassList.trim()
+        ? proxy.bypassList.trim()
+        : 'localhost,127.0.0.1,<local>';
+
+    if (proxy.username) {
+      partitionProxyAuth.set(partition, {
+        username: String(proxy.username),
+        password: String(proxy.password || ''),
+      });
+    } else {
+      partitionProxyAuth.delete(partition);
+    }
+
+    await ses.setProxy({ proxyRules, proxyBypassRules: bypass });
+    return { ok: true, mode: 'fixed_servers', proxyRules };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Không thể áp dụng Proxy.' };
+  }
+});
+
+ipcMain.handle('kairo:check-profile-ip', async (_event, payload) => {
+  try {
+    const partition = payload?.partition;
+    if (typeof partition !== 'string' || !/^persist:kairo-[a-z0-9_-]{1,48}$/i.test(partition)) {
+      return { ok: false, error: 'Phân vùng không hợp lệ.' };
+    }
+    const ses = session.fromPartition(partition);
+    const started = Date.now();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const resp = await ses.fetch('https://api.ipify.org?format=json', { signal: controller.signal });
+      const data = await resp.json();
+      return { ok: true, ip: data?.ip || 'Không rõ', latencyMs: Date.now() - started };
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    return { ok: false, error: 'Không kết nối được qua Proxy này. Hãy kiểm tra lại Host/Port hoặc tài khoản.' };
+  }
+});
+
+// Chrome Unpacked Extension Manager (load, list & remove real Chromium extensions)
+ipcMain.handle('kairo:list-extensions', () => {
+  try {
+    const ses = session.fromPartition('persist:kairo-personal');
+    const loaded = ses.getAllExtensions ? ses.getAllExtensions() : [];
+    return {
+      ok: true,
+      extensions: loaded.map((ext) => ({
+        id: ext.id,
+        name: ext.name,
+        version: ext.version,
+        path: ext.path,
+        description: ext.manifest?.description || '',
+      })),
+    };
+  } catch {
+    return { ok: false, extensions: [] };
+  }
+});
+
+ipcMain.handle('kairo:load-extension', async () => {
+  try {
+    const pick = await dialog.showOpenDialog(mainWindow || undefined, {
+      title: 'Chọn thư mục Tiện ích Chrome (có tệp manifest.json)',
+      properties: ['openDirectory'],
+    });
+    if (pick.canceled || !pick.filePaths || !pick.filePaths[0]) {
+      return { ok: false, canceled: true };
+    }
+    const extDir = pick.filePaths[0];
+    const manifestPath = path.join(extDir, 'manifest.json');
+    if (!fs.existsSync(manifestPath)) {
+      return {
+        ok: false,
+        error: 'Thư mục này không chứa tệp manifest.json của tiện ích Chrome.',
+      };
+    }
+
+    const sessions = getAllActiveProfileSessions();
+    let loadedInfo = null;
+    for (const s of sessions) {
+      try {
+        const ext = await s.loadExtension(extDir, { allowFileAccess: true });
+        if (!loadedInfo && ext) {
+          loadedInfo = {
+            id: ext.id,
+            name: ext.name,
+            version: ext.version,
+            path: ext.path,
+            description: ext.manifest?.description || '',
+          };
+        }
+      } catch {
+        // ignore per-session error
+      }
+    }
+
+    if (!loadedInfo) {
+      return { ok: false, error: 'Tiện ích không tương thích với phiên bản Chromium hiện tại.' };
+    }
+
+    const saved = readSavedExtensionPaths();
+    saved.push(extDir);
+    writeSavedExtensionPaths(saved);
+
+    return { ok: true, extension: loadedInfo };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Không thể nạp tiện ích.' };
+  }
+});
+
+ipcMain.handle('kairo:remove-extension', (_event, payload) => {
+  try {
+    const id = payload?.id;
+    const extPath = payload?.path;
+    if (typeof id !== 'string' || !id) return { ok: false };
+    for (const s of getAllActiveProfileSessions()) {
+      try {
+        if (s.removeExtension) s.removeExtension(id);
+      } catch {
+        // ignore
+      }
+    }
+    if (typeof extPath === 'string' && extPath) {
+      const remaining = readSavedExtensionPaths().filter((p) => p !== extPath);
+      writeSavedExtensionPaths(remaining);
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  }
+});
+
+// 1-Click Site Burner (clears cookies & storage for ONLY the specified origin inside its profile partition)
+ipcMain.handle('kairo:burn-site', async (_event, payload) => {
+  try {
+    const rawUrl = payload?.url;
+    const partition = payload?.partition;
+    if (typeof rawUrl !== 'string' || !/^https?:\/\//i.test(rawUrl)) {
+      return { ok: false, error: 'Địa chỉ trang web không hợp lệ.' };
+    }
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return { ok: false, error: 'Chỉ hỗ trợ trang http/https.' };
+    }
+    const ses =
+      typeof partition === 'string' && /^persist:kairo-[a-z0-9_-]{1,48}$/i.test(partition)
+        ? session.fromPartition(partition)
+        : session.defaultSession;
+
+    // 1. Clear origin-scoped storage (localStorage, indexedDB, cacheStorage, serviceWorkers)
+    await ses.clearStorageData({
+      origin: parsed.origin,
+      storages: ['cookies', 'localstorage', 'indexdb', 'websql', 'serviceworkers', 'cachestorage'],
+    });
+
+    // 2. Also explicitly remove any domain-level cookies matching this host
+    const cookies = await ses.cookies.get({ url: parsed.origin });
+    for (const c of cookies) {
+      const domain = (c.domain || parsed.hostname).replace(/^\./, '');
+      const cookieUrl = `${c.secure ? 'https' : 'http'}://${domain}${c.path || '/'}`;
+      await ses.cookies.remove(cookieUrl, c.name).catch(() => {});
+    }
+
+    return { ok: true, origin: parsed.origin, clearedCookies: cookies.length };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Không thể đốt dữ liệu trang này.' };
+  }
+});
+
+// OS Auto-Launch on Windows / macOS startup (like Chrome's "Khi khởi động")
+ipcMain.handle('kairo:get-launch-at-login', () => {
+  try {
+    const info = app.getLoginItemSettings();
+    return { ok: true, openAtLogin: Boolean(info.openAtLogin) };
+  } catch {
+    return { ok: false, openAtLogin: false };
+  }
+});
+
+ipcMain.handle('kairo:set-launch-at-login', (_event, enabled) => {
+  try {
+    const openAtLogin = Boolean(enabled);
+    app.setLoginItemSettings({ openAtLogin });
+    return { ok: true, openAtLogin };
+  } catch {
+    return { ok: false, openAtLogin: false };
   }
 });
 
@@ -1162,12 +1578,29 @@ ipcMain.handle('kairo:google-signin', async (_event, payload) => {
   });
 });
 
+// Handle proxy authentication automatically per profile partition
+app.on('login', (event, webContents, _details, authInfo, callback) => {
+  if (!authInfo || !authInfo.isProxy) return;
+  const part = sessionPartitionMap.get(webContents.session);
+  const creds = part ? partitionProxyAuth.get(part) : null;
+  if (creds && creds.username) {
+    event.preventDefault();
+    callback(creds.username, creds.password || '');
+  }
+});
+
+app.on('session-created', (ses) => {
+  configureSession(ses);
+  loadSavedExtensionsIntoSession(ses).catch(() => {});
+});
+
 app.whenReady().then(async () => {
   configureSession(session.defaultSession, 'default');
   for (const part of WORKSPACE_PARTITIONS) {
     const ses = session.fromPartition(part);
     configureSession(ses, part);
     await clearStaleGoogleRejectionCookies(ses);
+    await loadSavedExtensionsIntoSession(ses);
   }
   const incogSes = session.fromPartition('kairo-incognito');
   configureSession(incogSes, 'kairo-incognito');
@@ -1189,6 +1622,7 @@ app.whenReady().then(async () => {
 
   setupAutoUpdater();
   const startUrl = await resolveStartUrl();
+  lastResolvedStartUrl = startUrl;
   createMainWindow(startUrl);
 
   if (app.isPackaged) {

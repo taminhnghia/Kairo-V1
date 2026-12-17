@@ -27,6 +27,7 @@ import {
   SlidersHorizontal,
   StickyNote,
   Trash2,
+  Upload,
   Wrench,
   X,
   Zap,
@@ -50,7 +51,15 @@ import {
   ThemeMode,
   WallpaperId,
 } from '../types/browser';
-import { ACCENT_THEMES, BRAND_NAME, extractDomain, WALLPAPERS } from '../lib/browserData';
+import {
+  ACCENT_THEMES,
+  BRAND_NAME,
+  compressWallpaperFile,
+  extractDomain,
+  loadCustomWallpaper,
+  saveCustomWallpaper,
+  WALLPAPERS,
+} from '../lib/browserData';
 import { downloadArticleMarkdown, exportArticleToPdf } from '../lib/exportArticle';
 import { getClientCacheStats } from '../lib/pageCache';
 import { StoredPinLock } from '../lib/pinLock';
@@ -195,7 +204,31 @@ export const SidePanels: React.FC<SidePanelsProps> = ({
   const [noteTitle, setNoteTitle] = useState('');
   const [noteContent, setNoteContent] = useState('');
   const [attachCurrentPage, setAttachCurrentPage] = useState(true);
+  const [customWallpaper, setCustomWallpaper] = useState<string | null>(() =>
+    loadCustomWallpaper()
+  );
+  const [wallpaperNotice, setWallpaperNotice] = useState<string | null>(null);
   const accent = ACCENT_THEMES[settings.accentColor];
+
+  const handleUploadCustomWallpaper = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setWallpaperNotice('Đang tối ưu ảnh nền...');
+    try {
+      const dataUrl = await compressWallpaperFile(file);
+      if (saveCustomWallpaper(dataUrl)) {
+        setCustomWallpaper(dataUrl);
+        onUpdateSettings({ wallpaper: 'custom' });
+        setWallpaperNotice('Đã đặt làm hình nền Tab mới!');
+        setTimeout(() => setWallpaperNotice(null), 2200);
+      } else {
+        setWallpaperNotice('Ảnh vượt quá bộ nhớ cục bộ — hãy chọn ảnh nhẹ hơn.');
+      }
+    } catch (err) {
+      setWallpaperNotice(err instanceof Error ? err.message : 'Không thể tải ảnh nền.');
+    }
+  };
 
   const filteredBookmarks = useMemo(() => {
     if (!filterText.trim()) return bookmarks;
@@ -1150,28 +1183,46 @@ export const SidePanels: React.FC<SidePanelsProps> = ({
             </div>
 
             <div className="space-y-2">
-              <label className="text-xs font-semibold text-slate-900 dark:text-white block">
-                Hình nền Tab mới
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-semibold text-slate-900 dark:text-white block">
+                  Hình nền Tab mới
+                </label>
+                <label className="cursor-pointer inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium bg-sky-600 hover:bg-sky-700 text-white transition-colors">
+                  <Upload className="w-3 h-3" />
+                  Tải ảnh lên
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/gif,image/avif"
+                    onChange={(e) => void handleUploadCustomWallpaper(e)}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+              {wallpaperNotice && (
+                <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
+                  {wallpaperNotice}
+                </p>
+              )}
               <div className="grid grid-cols-2 gap-2">
                 {(Object.keys(WALLPAPERS) as WallpaperId[]).map((wpId) => {
                   const wp = WALLPAPERS[wpId];
                   const active = settings.wallpaper === wpId;
+                  const previewImg = wpId === 'custom' ? customWallpaper : wp.image;
+                  if (wpId === 'custom' && !customWallpaper) return null;
                   return (
-                    <button
+                    <div
                       key={wpId}
-                      type="button"
                       onClick={() => onUpdateSettings({ wallpaper: wpId })}
-                      className={`group relative rounded-xl overflow-hidden border text-left transition-all ${
+                      className={`group relative rounded-xl overflow-hidden border text-left transition-all cursor-pointer ${
                         active
                           ? 'border-blue-600 ring-2 ring-blue-600/25'
                           : 'border-slate-200 dark:border-slate-800 hover:border-slate-400'
                       }`}
                     >
-                      <div className="h-16 w-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                        {wp.image ? (
+                      <div className="h-16 w-full bg-slate-100 dark:bg-slate-800 overflow-hidden relative">
+                        {previewImg ? (
                           <img
-                            src={wp.image}
+                            src={previewImg}
                             alt={wp.name}
                             referrerPolicy="no-referrer"
                             className="w-full h-full object-cover"
@@ -1181,11 +1232,28 @@ export const SidePanels: React.FC<SidePanelsProps> = ({
                             Trơn tối giản
                           </div>
                         )}
+                        {wpId === 'custom' && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              saveCustomWallpaper(null);
+                              setCustomWallpaper(null);
+                              if (settings.wallpaper === 'custom') {
+                                onUpdateSettings({ wallpaper: 'alpine' });
+                              }
+                            }}
+                            title="Xóa ảnh nền tự tải lên"
+                            className="absolute top-1 right-1 p-1 rounded-md bg-slate-950/70 text-white hover:bg-rose-600"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        )}
                       </div>
                       <div className="px-2 py-1.5 text-[11px] font-medium text-slate-800 dark:text-slate-200 truncate">
                         {wp.name}
                       </div>
-                    </button>
+                    </div>
                   );
                 })}
               </div>
